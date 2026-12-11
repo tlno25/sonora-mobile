@@ -49,7 +49,7 @@ class MainActivity : ComponentActivity() {
             MediaItem.Builder().setMediaId(it.id).setUri(Uri.fromFile(File(it.path)))
                 .setMediaMetadata(MediaMetadata.Builder().setTitle(it.title).setArtist(it.artist).build())
                 .build()
-        }, index, 0)
+        }, index, 0L)
         player.prepare()
         player.play()
     }

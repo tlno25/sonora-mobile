@@ -19,7 +19,7 @@ pub struct LocalTrack {
 }
 
 fn storage_error(error: impl std::fmt::Display) -> CoreError {
-    CoreError::Storage { message: error.to_string() }
+    CoreError::Storage { detail: error.to_string() }
 }
 
 fn safe_name(name: &str) -> String {

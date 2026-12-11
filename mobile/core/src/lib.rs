@@ -7,12 +7,12 @@ uniffi::setup_scaffolding!();
 
 #[derive(Debug, uniffi::Error)]
 pub enum CoreError {
-    Storage { message: String },
+    Storage { detail: String },
 }
 
 impl std::fmt::Display for CoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self { Self::Storage { message } => f.write_str(message) }
+        match self { Self::Storage { detail } => f.write_str(detail) }
     }
 }
 impl std::error::Error for CoreError {}
@@ -24,7 +24,7 @@ pub fn mobile_core_version() -> String { env!("CARGO_PKG_VERSION").to_owned() }
 #[uniffi::export]
 pub fn initialize_library(directory: String) -> Result<u64, CoreError> {
     let db = storage::Database::at(PathBuf::from(directory).join("state.sqlite"));
-    let fail = |message: String| CoreError::Storage { message };
+    let fail = |detail: String| CoreError::Storage { detail };
     let connection = db.open().map_err(|error| fail(error.to_string()))?;
     let tables: i64 = connection.query_row(
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'playlists'",

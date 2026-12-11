@@ -1,0 +1,14 @@
+[crate-roots]
+sonora_mobile_core = "."
+
+[crates.sonora_mobile_core.bindings.kotlin]
+package_name = "io.github.tlno25.sonora.core"
+cdylib_name = "sonora_mobile_core"
+android = true
+java_8_compatible = true
+kotlin_target_version = "2.1.21"
+
+[crates.sonora_mobile_core.bindings.swift]
+module_name = "SonoraCore"
+ffi_module_name = "SonoraCoreFFI"
+ffi_module_filename = "SonoraCoreFFI"
