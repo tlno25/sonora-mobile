@@ -1,4 +1,6 @@
 mod library;
+mod playlists;
+pub use playlists::{LocalPlaylist, list_playlists, create_playlist, add_playlist_track, remove_playlist_track, delete_playlist};
 
 use std::path::PathBuf;
 pub use library::{LocalTrack, import_local_track, list_local_tracks};

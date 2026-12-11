@@ -1,6 +1,7 @@
 package io.github.tlno25.sonora
 
 import android.net.Uri
+import android.content.ComponentName
 import android.os.Bundle
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
@@ -15,12 +16,20 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.media3.common.AudioAttributes
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import androidx.core.content.ContextCompat
+import com.google.common.util.concurrent.ListenableFuture
 import io.github.tlno25.sonora.core.LocalTrack
+import io.github.tlno25.sonora.core.LocalPlaylist
+import io.github.tlno25.sonora.core.listPlaylists
+import io.github.tlno25.sonora.core.createPlaylist
+import io.github.tlno25.sonora.core.addPlaylistTrack
+import io.github.tlno25.sonora.core.removePlaylistTrack
+import io.github.tlno25.sonora.core.deletePlaylist
 import io.github.tlno25.sonora.core.importLocalTrack
 import io.github.tlno25.sonora.core.initializeLibrary
 import io.github.tlno25.sonora.core.listLocalTracks
@@ -31,22 +40,37 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class MainActivity : ComponentActivity() {
-    private lateinit var player: ExoPlayer
+    private lateinit var controllerFuture: ListenableFuture<MediaController>
+    private lateinit var player: MediaController
+    private var connectionError by mutableStateOf<String?>(null)
+    private var connected by mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        player = ExoPlayer.Builder(this).build().apply {
-            setAudioAttributes(AudioAttributes.DEFAULT, true)
-            setHandleAudioBecomingNoisy(true)
+        controllerFuture = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java))).buildAsync()
+        controllerFuture.addListener({
+            try {
+                player = controllerFuture.get()
+                connected = true
+            } catch (e: Exception) { connectionError = e.localizedMessage ?: "Playback service unavailable" }
+        }, ContextCompat.getMainExecutor(this))
+        setContent {
+            MaterialTheme {
+                if (connected) Library()
+                else Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                    connectionError?.let { Text(it) } ?: CircularProgressIndicator()
+                }
+            }
         }
-        setContent { MaterialTheme { Library() } }
     }
 
     private fun playTrack(tracks: List<LocalTrack>, selected: LocalTrack) {
         val index = tracks.indexOfFirst { it.id == selected.id }
         if (index < 0) return
         player.setMediaItems(tracks.map {
-            MediaItem.Builder().setMediaId(it.id).setUri(Uri.fromFile(File(it.path)))
+            MediaItem.Builder().setMediaId(it.id)
                 .setMediaMetadata(MediaMetadata.Builder().setTitle(it.title).setArtist(it.artist).build())
                 .build()
         }, index, 0L)
@@ -70,6 +94,13 @@ class MainActivity : ComponentActivity() {
     private fun Library() {
         val scope = rememberCoroutineScope()
         var tracks by remember { mutableStateOf<List<LocalTrack>>(emptyList()) }
+        var playlists by remember { mutableStateOf<List<LocalPlaylist>>(emptyList()) }
+        var filter by remember { mutableStateOf("") }
+        var selectedPlaylist by remember { mutableStateOf<String?>(null) }
+        var newPlaylist by remember { mutableStateOf(false) }
+        var playlistName by remember { mutableStateOf("") }
+        var playlistTrack by remember { mutableStateOf<LocalTrack?>(null) }
+        var removePlaylist by remember { mutableStateOf<LocalPlaylist?>(null) }
         var current by remember { mutableStateOf(player.currentMediaItem) }
         var playing by remember { mutableStateOf(player.isPlaying) }
         var loading by remember { mutableStateOf(true) }
@@ -84,6 +115,7 @@ class MainActivity : ComponentActivity() {
                     check(initializeLibrary(filesDir.absolutePath) == 1uL)
                     listLocalTracks(filesDir.absolutePath)
                 }
+                playlists = withContext(Dispatchers.IO) { listPlaylists(filesDir.absolutePath) }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { failure = e.localizedMessage ?: "Cannot open the library" }
             finally { loading = false }
@@ -119,21 +151,56 @@ class MainActivity : ComponentActivity() {
                 finally { loading = false }
             }
         }
+        fun changePlaylists(action: () -> Unit) {
+            scope.launch {
+                try {
+                    playlists = withContext(Dispatchers.IO) { action(); listPlaylists(filesDir.absolutePath) }
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { failure = e.localizedMessage ?: "Playlist update failed" }
+            }
+        }
+        val visibleTracks = remember(tracks, playlists, selectedPlaylist, filter) {
+            val selected = playlists.firstOrNull { it.id == selectedPlaylist }
+            val ordered = if (selected == null) tracks else selected.trackIds.mapNotNull { id -> tracks.firstOrNull { it.id == id } }
+            ordered.filter { track -> filter.isBlank() || listOf(track.title, track.artist, track.album).any { it.contains(filter.trim(), ignoreCase = true) } }
+        }
         Scaffold { insets ->
             Column(Modifier.padding(insets).fillMaxSize().padding(horizontal = 20.dp)) {
                 Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("Library", style = MaterialTheme.typography.headlineLarge)
                     Button(enabled = !loading, onClick = { open.launch(arrayOf("audio/*")) }) { Text("Import") }
                 }
+                OutlinedTextField(filter, { filter = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Search music") })
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton(onClick = { selectedPlaylist = null }) { Text("All songs") }
+                    TextButton(onClick = { playlistName = ""; newPlaylist = true }) { Text("New playlist") }
+                }
+                if (playlists.isNotEmpty()) {
+                    androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(playlists, key = { it.id }) { playlist ->
+                            FilterChip(selected = selectedPlaylist == playlist.id, onClick = { selectedPlaylist = playlist.id }, label = { Text(playlist.name) })
+                        }
+                    }
+                }
+                if (selectedPlaylist != null) TextButton(onClick = {
+                    removePlaylist = playlists.firstOrNull { it.id == selectedPlaylist }
+                }) { Text("Delete playlist") }
                 if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 if (!loading && tracks.isEmpty()) Text("Import an audio file to start listening.", modifier = Modifier.padding(vertical = 16.dp))
                 LazyColumn(Modifier.weight(1f)) {
-                    items(tracks, key = { it.id }) { track ->
+                    items(visibleTracks, key = { it.id }) { track ->
                         ListItem(
                             headlineContent = { Text(track.title) },
                             supportingContent = { Text(listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · ")) },
-                            modifier = Modifier.clickable { playTrack(tracks, track) },
+                            modifier = Modifier.clickable { playTrack(visibleTracks, track) },
+                            trailingContent = {
+                                if (selectedPlaylist != null) TextButton(onClick = {
+                                    val id = selectedPlaylist ?: return@TextButton
+                                    changePlaylists { removePlaylistTrack(filesDir.absolutePath, id, track.id) }
+                                }) { Text("Remove") }
+                                else TextButton(onClick = { playlistTrack = track }) { Text("Add") }
+                            },
                             leadingContent = { if (current?.mediaId == track.id) Text("♪") }
                         )
                     }
@@ -161,7 +228,42 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        if (newPlaylist) AlertDialog(
+            onDismissRequest = { newPlaylist = false },
+            title = { Text("New playlist") },
+            text = { OutlinedTextField(playlistName, { playlistName = it }, singleLine = true, label = { Text("Name") }) },
+            confirmButton = { TextButton(enabled = playlistName.isNotBlank() && playlistName.trim().length <= 120, onClick = {
+                val name = playlistName
+                newPlaylist = false
+                changePlaylists { createPlaylist(filesDir.absolutePath, name) }
+            }) { Text("Create") } },
+            dismissButton = { TextButton(onClick = { newPlaylist = false }) { Text("Cancel") } }
+        )
+        playlistTrack?.let { track ->
+            AlertDialog(onDismissRequest = { playlistTrack = null }, title = { Text("Add to playlist") },
+                text = {
+                    LazyColumn {
+                        items(playlists, key = { it.id }) { playlist ->
+                            TextButton(onClick = {
+                                playlistTrack = null
+                                changePlaylists { addPlaylistTrack(filesDir.absolutePath, playlist.id, track.id) }
+                            }) { Text(playlist.name) }
+                        }
+                        if (playlists.isEmpty()) item { Text("Create a playlist first.") }
+                    }
+                }, confirmButton = { TextButton(onClick = { playlistTrack = null }) { Text("Close") } })
+        }
+        removePlaylist?.let { playlist ->
+            AlertDialog(onDismissRequest = { removePlaylist = null }, title = { Text("Delete playlist?") },
+                text = { Text("Songs will remain in your library.") },
+                confirmButton = { TextButton(onClick = {
+                    selectedPlaylist = null
+                    removePlaylist = null
+                    changePlaylists { deletePlaylist(filesDir.absolutePath, playlist.id) }
+                }) { Text("Delete") } },
+                dismissButton = { TextButton(onClick = { removePlaylist = null }) { Text("Cancel") } })
+        }
     }
 
-    override fun onDestroy() { player.release(); super.onDestroy() }
+    override fun onDestroy() { MediaController.releaseFuture(controllerFuture); super.onDestroy() }
 }
