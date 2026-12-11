@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [[ "\${GITHUB_ACTIONS:-}" != true ]]; then
+if [[ "${GITHUB_ACTIONS:-}" != true ]]; then
   echo "This script is intended for GitHub Actions." >&2
   exit 1
 fi
