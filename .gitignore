@@ -23,3 +23,5 @@ __pycache__/
 /mobile/ios/SonoraMobile.xcodeproj/
 /mobile/ios/DerivedData/
 /dist/
+
+/mobile/android/.kotlin/

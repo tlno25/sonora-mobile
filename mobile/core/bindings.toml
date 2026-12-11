@@ -6,7 +6,7 @@ package_name = "io.github.tlno25.sonora.core"
 cdylib_name = "sonora_mobile_core"
 android = true
 java_8_compatible = true
-kotlin_target_version = "2.1.21"
+kotlin_target_version = "2.5.0"
 
 [crates.sonora_mobile_core.bindings.swift]
 module_name = "SonoraCore"

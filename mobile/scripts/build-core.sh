@@ -9,15 +9,15 @@ core="$PWD/core"
 export CARGO_TARGET_DIR="$core/target"
 case "${1:-}" in
 android)
-  cargo test --manifest-path "$core/Cargo.toml" --lib
-  cargo build --manifest-path "$core/Cargo.toml" --lib
-  ndk="${ANDROID_HOME:?}/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+  cargo test --locked --manifest-path "$core/Cargo.toml" --lib
+  cargo build --locked --manifest-path "$core/Cargo.toml" --lib
+  ndk="${ANDROID_HOME:?}/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin"
   export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ndk/aarch64-linux-android26-clang"
   export CC_aarch64_linux_android="$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"
   export AR_aarch64_linux_android="$ndk/llvm-ar"
   export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS='-C link-arg=-Wl,-z,max-page-size=16384'
-  cargo build --manifest-path "$core/Cargo.toml" --lib --target aarch64-linux-android --release
-  cargo run --manifest-path "$core/Cargo.toml" --features bindgen --bin bindgen -- generate --no-format --config "$core/bindings.toml" --language kotlin --out-dir "$PWD/android/app/src/main/java" "$core/target/debug/libsonora_mobile_core.so"
+  cargo build --locked --manifest-path "$core/Cargo.toml" --lib --target aarch64-linux-android --release
+  cargo run --locked --manifest-path "$core/Cargo.toml" --features bindgen --bin bindgen -- generate --no-format --config "$core/bindings.toml" --language kotlin --out-dir "$PWD/android/app/src/main/java" "$core/target/debug/libsonora_mobile_core.so"
   kotlin="$PWD/android/app/src/main/java/io/github/tlno25/sonora/core/sonora_mobile_core.kt"
   test -f "$kotlin"
   grep -q "^package io.github.tlno25.sonora.core" "$kotlin"
@@ -26,10 +26,10 @@ android)
   ;;
 ios)
   export IPHONEOS_DEPLOYMENT_TARGET=17.0
-  cargo build --manifest-path "$core/Cargo.toml" --lib
+  cargo build --locked --manifest-path "$core/Cargo.toml" --lib
   out="$PWD/ios/Generated"
   mkdir -p "$out/Bindings" "$out/Headers"
-  cargo run --manifest-path "$core/Cargo.toml" --features bindgen --bin bindgen -- generate --no-format --config "$core/bindings.toml" --language swift --out-dir "$out/Bindings" "$core/target/debug/libsonora_mobile_core.dylib"
+  cargo run --locked --manifest-path "$core/Cargo.toml" --features bindgen --bin bindgen -- generate --no-format --config "$core/bindings.toml" --language swift --out-dir "$out/Bindings" "$core/target/debug/libsonora_mobile_core.dylib"
   test -f "$out/Bindings/SonoraCore.swift"
   test -f "$out/Bindings/SonoraCoreFFI.h"
   test -f "$out/Bindings/SonoraCoreFFI.modulemap"
@@ -37,7 +37,7 @@ ios)
   mv "$out/Bindings/SonoraCoreFFI.modulemap" "$out/Headers/module.modulemap"
   rm "$out/Bindings/SonoraCoreFFI.h"
   for target in aarch64-apple-ios aarch64-apple-ios-sim; do
-    cargo rustc --manifest-path "$core/Cargo.toml" --lib --target "$target" --release --crate-type staticlib
+    cargo rustc --locked --manifest-path "$core/Cargo.toml" --lib --target "$target" --release --crate-type staticlib
   done
   xcodebuild -create-xcframework \
     -library "$core/target/aarch64-apple-ios/release/libsonora_mobile_core.a" -headers "$out/Headers" \
