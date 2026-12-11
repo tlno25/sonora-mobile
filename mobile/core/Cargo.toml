@@ -1,0 +1,27 @@
+[package]
+name = "sonora-mobile-core"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+# Keep mobile dependency resolution independent of the desktop workspace.
+[workspace]
+resolver = "3"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[[bin]]
+name = "bindgen"
+path = "src/bin/bindgen.rs"
+required-features = ["bindgen"]
+
+[dependencies]
+storage = { path = "../../crates/storage" }
+uniffi = "=0.33.0"
+
+[profile.release]
+lto = "thin"

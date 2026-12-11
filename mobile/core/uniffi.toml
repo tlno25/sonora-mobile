@@ -1,0 +1,7 @@
+[bindings.kotlin]
+package_name = "io.github.tlno25.sonora.core"
+cdylib_name = "sonora_mobile_core"
+
+[bindings.swift]
+module_name = "SonoraCore"
+ffi_module_name = "SonoraCoreFFI"

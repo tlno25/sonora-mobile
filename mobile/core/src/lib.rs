@@ -1,0 +1,45 @@
+use std::path::PathBuf;
+
+uniffi::setup_scaffolding!();
+
+#[derive(Debug, uniffi::Error)]
+pub enum CoreError {
+    Storage { message: String },
+}
+
+impl std::fmt::Display for CoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self { Self::Storage { message } => f.write_str(message) }
+    }
+}
+impl std::error::Error for CoreError {}
+
+#[uniffi::export]
+pub fn mobile_core_version() -> String { env!("CARGO_PKG_VERSION").to_owned() }
+
+/// Opens the official Sonora state schema in the host app's private directory.
+#[uniffi::export]
+pub fn initialize_library(directory: String) -> Result<u64, CoreError> {
+    let db = storage::Database::at(PathBuf::from(directory).join("state.sqlite"));
+    let fail = |message: String| CoreError::Storage { message };
+    let connection = db.open().map_err(|error| fail(error.to_string()))?;
+    let tables: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'playlists'",
+        [], |row| row.get(0),
+    ).map_err(|error| fail(error.to_string()))?;
+    Ok(tables as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn official_schema_is_created_and_reopened() {
+        let directory = std::env::temp_dir().join(format!("sonora-mobile-{}", std::process::id()));
+        let path = directory.to_string_lossy().into_owned();
+        assert_eq!(initialize_library(path.clone()).unwrap(), 1);
+        assert!(directory.join("state.sqlite").is_file());
+        assert_eq!(initialize_library(path).unwrap(), 1);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}

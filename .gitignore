@@ -10,3 +10,16 @@ __pycache__/
 /packaging/flatpak/*.flatpak
 /packaging/flatpak/flatpak
 /.flatpak-builder
+
+/.local/
+/AGENTS.override.md
+/mobile/core/target/
+/mobile/android/.gradle/
+/mobile/android/local.properties
+/mobile/android/app/build/
+/mobile/android/app/src/main/jniLibs/
+/mobile/android/app/src/main/java/io/github/tlno25/sonora/core/
+/mobile/ios/Generated/
+/mobile/ios/SonoraMobile.xcodeproj/
+/mobile/ios/DerivedData/
+/dist/
