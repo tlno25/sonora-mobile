@@ -1,4 +1,7 @@
+mod library;
+
 use std::path::PathBuf;
+pub use library::{LocalTrack, import_local_track, list_local_tracks};
 
 uniffi::setup_scaffolding!();
 

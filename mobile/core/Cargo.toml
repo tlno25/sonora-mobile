@@ -21,6 +21,8 @@ required-features = ["bindgen"]
 
 [dependencies]
 storage = { path = "../../crates/storage" }
+lofty = "=0.26.0"
+fastrand = "2.5"
 uniffi = "=0.33.0"
 
 [profile.release]
