@@ -6,6 +6,9 @@ from pathlib import Path
 import json
 import re
 import shutil
+import math
+import struct
+import zlib
 import sys
 import xml.etree.ElementTree as ET
 
@@ -45,13 +48,13 @@ def path_data(element):
                 f"H{x+rx} A{rx},{rx} 0 0,1 {x},{y+h-rx} V{y+rx} A{rx},{rx} 0 0,1 {x+rx},{y} Z")
     raise ValueError(f"Unsupported SVG element {kind}")
 
-def vector(source, target):
+def vector(source, target, size=24):
     svg = ET.fromstring(source)
-    out = ET.Element("vector", {a("width"):"24dp",a("height"):"24dp",a("viewportWidth"):"24",a("viewportHeight"):"24"})
+    out = ET.Element("vector", {a("width"):f"{size}dp",a("height"):f"{size}dp",a("viewportWidth"):svg.get("width","24"),a("viewportHeight"):svg.get("height","24")})
     for element in svg:
         fill = element.get("fill", svg.get("fill","none"))
         stroke = element.get("stroke",svg.get("stroke","none"))
-        attrs = {a("pathData"):path_data(element),a("fillColor"):"#00000000" if fill=="none" else "#FF000000"}
+        attrs = {a("pathData"):path_data(element),a("fillColor"):"#00000000" if fill=="none" else ("#FFFFFFFF" if fill=="white" else "#FF000000")}
         if stroke != "none":
             attrs.update({a("strokeColor"):"#FF000000",a("strokeWidth"):element.get("stroke-width",svg.get("stroke-width","2")),a("strokeLineCap"):"round",a("strokeLineJoin"):"round"})
         ET.SubElement(out,"path",attrs)
@@ -61,6 +64,42 @@ def ios_asset(source, directory):
     directory.mkdir(parents=True,exist_ok=True)
     (directory/"icon.svg").write_text(source.replace("currentColor","#000000"))
     (directory/"Contents.json").write_text(json.dumps({"images":[{"filename":"icon.svg","idiom":"universal"}],"info":{"author":"xcode","version":1},"properties":{"preserves-vector-representation":True,"template-rendering-intent":"template"}}))
+
+def app_icon_png(source, target):
+    """The upstream icon is an opaque white square and five round black bars.
+    Render its actual SVG coordinates to a 1024px RGB PNG without extra packages."""
+    svg = ET.fromstring(source)
+    width = float(svg.attrib["width"])
+    bars = []
+    for element in svg:
+        if element.tag.endswith("}path"):
+            x, top, bottom = map(float, re.findall(r"[0-9.]+", element.attrib["d"]))
+            radius = float(element.attrib["stroke-width"]) / 2
+            bars.append((x, top, bottom, radius))
+    if len(bars) != 5:
+        raise ValueError("Unexpected upstream app icon")
+    size = 1024
+    scale = width / size
+    rows = bytearray()
+    for y in range(size):
+        rows.append(0)
+        py = (y+0.5)*scale
+        row = bytearray([255]) * (size*3)
+        for x,top,bottom,radius in bars:
+            dy = max(top-py, py-bottom, 0)
+            if dy > radius+scale:
+                continue
+            for ix in range(max(0,int((x-radius)/scale)-2),min(size,int((x+radius)/scale)+3)):
+                px=(ix+0.5)*scale
+                distance=math.hypot(px-x,dy)
+                coverage=max(0,min(1,(radius-distance)/scale+0.5))
+                gray=round(255*(1-coverage))
+                row[ix*3:ix*3+3]=bytes((gray,gray,gray))
+        rows.extend(row)
+    def chunk(kind,data):
+        return struct.pack(">I",len(data))+kind+data+struct.pack(">I",zlib.crc32(kind+data))
+    target.write_bytes(b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",size,size,8,2,0,0,0))
+                       +chunk(b"IDAT",zlib.compress(rows,9))+chunk(b"IEND",b""))
 
 platform = sys.argv[1]
 if platform == "android":
@@ -83,9 +122,14 @@ for name in names:
 source = (root/"assets/icons/common/sonora.svg").read_text()
 if platform == "android":
     vector(source,dest/"sonora_brand.xml")
+    vector((root/"assets/icon.svg").read_text(),dest/"sonora_app_icon.xml",size=64)
     fonts = root/"mobile/android/app/src/main/res/font"
     fonts.mkdir(parents=True,exist_ok=True)
     for style in ("Regular","Medium","SemiBold","Bold"):
         shutil.copyfile(root/"assets/fonts"/f"Inter-{style}.ttf", fonts/f"sonora_inter_{style.lower()}.ttf")
 else:
     ios_asset(source,dest/"sonora_brand.imageset")
+    appicon = dest/"AppIcon.appiconset"
+    appicon.mkdir(parents=True,exist_ok=True)
+    app_icon_png((root/"assets/icon.svg").read_text(),appicon/"AppIcon.png")
+    (appicon/"Contents.json").write_text(json.dumps({"images":[{"filename":"AppIcon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}))
