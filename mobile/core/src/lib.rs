@@ -1,3 +1,4 @@
+mod playback_state;
 mod track_details;
 mod library;
 mod playlists;

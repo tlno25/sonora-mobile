@@ -42,6 +42,7 @@ struct NowPlayingView: View {
     @ObservedObject var library: Library
     @Environment(\.dismiss) private var dismiss
     @State private var showingLyrics = false
+    @State private var showingQueue = false
     @State private var importing = false
     @State private var lyricTarget: String?
     @State private var seeking = false
@@ -119,7 +120,13 @@ struct NowPlayingView: View {
             }
             .navigationTitle("Now playing")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Done") { dismiss() } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Queue", systemImage: "list.bullet") { showingQueue = true }
+                }
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+            .sheet(isPresented: $showingQueue) { PlayingQueueView(library: library) }
             .fileImporter(isPresented: $importing, allowedContentTypes: [
                 .plainText, UTType(filenameExtension: "lrc") ?? .data
             ]) { result in

@@ -18,7 +18,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -73,11 +72,7 @@ class MainActivity : ComponentActivity() {
     private fun playTrack(tracks: List<LocalTrack>, selected: LocalTrack) {
         val index = tracks.indexOfFirst { it.id == selected.id }
         if (index < 0) return
-        player.setMediaItems(tracks.map {
-            MediaItem.Builder().setMediaId(it.id)
-                .setMediaMetadata(MediaMetadata.Builder().setTitle(it.title).setArtist(it.artist).build())
-                .build()
-        }, index, 0L)
+        player.setMediaItems(tracks.map { it.mediaItem() }, index, 0L)
         player.prepare()
         player.play()
     }
@@ -115,6 +110,32 @@ class MainActivity : ComponentActivity() {
         var duration by remember { mutableLongStateOf(0) }
         var seeking by remember { mutableStateOf(false) }
         var expanded by remember { mutableStateOf(false) }
+        var showQueue by remember { mutableStateOf(false) }
+        var queueRows by remember { mutableStateOf(player.queueIndices().map { QueueRow(it, player.getMediaItemAt(it)) }) }
+        var queueSelected by remember { mutableIntStateOf(player.currentMediaItemIndex) }
+        var trackMenu by remember { mutableStateOf<String?>(null) }
+        fun updateQueue() {
+            queueRows = player.queueIndices().map { QueueRow(it, player.getMediaItemAt(it)) }
+            queueSelected = player.currentMediaItemIndex
+        }
+        fun enqueue(track: LocalTrack, next: Boolean) {
+            if (player.mediaItemCount == 0) {
+                player.setMediaItem(track.mediaItem())
+                player.prepare()
+                return
+            }
+            if (player.shuffleModeEnabled || player.currentMediaItem?.mediaId?.startsWith("remote:") == true) return
+            val existing = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == track.id }
+            val selected = player.currentMediaItemIndex
+            if (existing == selected) return
+            if (existing != null) {
+                val target = if (next) selected + (if (existing < selected) 0 else 1) else player.mediaItemCount - 1
+                if (target != existing) player.moveMediaItem(existing, target)
+            } else {
+                player.addMediaItem(if (next) selected + 1 else player.mediaItemCount, track.mediaItem())
+            }
+        }
+
         var shuffle by remember { mutableStateOf(player.shuffleModeEnabled) }
         var repeat by remember { mutableIntStateOf(player.repeatMode) }
         var hasNext by remember { mutableStateOf(player.hasNextMediaItem()) }
@@ -193,6 +214,8 @@ class MainActivity : ComponentActivity() {
                     repeat = source.repeatMode
                     hasNext = source.hasNextMediaItem()
                     playing = source.playWhenReady && source.playbackState != Player.STATE_ENDED
+                    if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION,
+                            Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED, Player.EVENT_POSITION_DISCONTINUITY)) updateQueue()
                 }
                 override fun onMediaItemTransition(item: MediaItem?, reason: Int) { current = item }
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
@@ -200,6 +223,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             player.addListener(listener)
+            updateQueue()
             onDispose { player.removeListener(listener) }
         }
         LaunchedEffect(player) {
@@ -269,11 +293,27 @@ class MainActivity : ComponentActivity() {
                             supportingContent = { Text(listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · ")) },
                             modifier = Modifier.clickable { playTrack(visibleTracks, track) },
                             trailingContent = {
-                                if (selectedPlaylist != null) TextButton(onClick = {
-                                    val id = selectedPlaylist ?: return@TextButton
-                                    changePlaylists { removePlaylistTrack(filesDir.absolutePath, id, track.id) }
-                                }) { Text("Remove") }
-                                else TextButton(onClick = { playlistTrack = track }) { Text("Add") }
+                                Box {
+                                    TextButton(onClick = { trackMenu = track.id }) { Text("More") }
+                                    DropdownMenu(expanded = trackMenu == track.id, onDismissRequest = { trackMenu = null }) {
+                                        val canEnqueue = !shuffle && current?.mediaId?.startsWith("remote:") != true && current?.mediaId != track.id
+                                        DropdownMenuItem(text = { Text("Play next") }, enabled = canEnqueue,
+                                            onClick = { trackMenu = null; enqueue(track, true) })
+                                        DropdownMenuItem(text = { Text("Add to queue") }, enabled = canEnqueue,
+                                            onClick = { trackMenu = null; enqueue(track, false) })
+                                        if (selectedPlaylist != null) {
+                                            DropdownMenuItem(text = { Text("Remove from playlist") }, onClick = {
+                                                trackMenu = null
+                                                val id = selectedPlaylist ?: return@DropdownMenuItem
+                                                changePlaylists { removePlaylistTrack(filesDir.absolutePath, id, track.id) }
+                                            })
+                                        } else {
+                                            DropdownMenuItem(text = { Text("Add to playlist") }, onClick = {
+                                                trackMenu = null; playlistTrack = track
+                                            })
+                                        }
+                                    }
+                                }
                             },
                             leadingContent = { if (current?.mediaId == track.id) Text("♪") }
                         )
@@ -306,7 +346,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        if (expanded) current?.let { item ->
+        if (expanded && !showQueue) current?.let { item ->
             NowPlayingDialog(item, artwork, details, position, duration, playing, shuffle, repeat, hasNext,
                 onClose = { expanded = false }, onPlayPause = { togglePlayback() },
                 onPrevious = { player.seekToPrevious() }, onNext = { player.seekToNextMediaItem() },
@@ -317,8 +357,29 @@ class MainActivity : ComponentActivity() {
                     Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
                     else -> Player.REPEAT_MODE_OFF
                 } },
-                onImportLyrics = { lyricTarget = item.mediaId; openLyrics.launch(arrayOf("text/*", "application/octet-stream")) })
+                onImportLyrics = { lyricTarget = item.mediaId; openLyrics.launch(arrayOf("text/*", "application/octet-stream")) },
+                onShowQueue = { showQueue = true })
         }
+        if (showQueue) QueueDialog(queueRows, queueSelected, shuffle,
+            onClose = { showQueue = false },
+            onPlay = { index ->
+                if (index in 0 until player.mediaItemCount) {
+                    player.seekToDefaultPosition(index)
+                    player.play()
+                }
+            },
+            onRemove = { index ->
+                if (index in 0 until player.mediaItemCount && index != player.currentMediaItemIndex) player.removeMediaItem(index)
+            },
+            onMove = { from, to ->
+                if (!player.shuffleModeEnabled && from > player.currentMediaItemIndex && to > player.currentMediaItemIndex
+                    && from < player.mediaItemCount && to < player.mediaItemCount) player.moveMediaItem(from, to)
+            },
+            onClearUpcoming = {
+                val order = player.queueIndices()
+                val selected = order.indexOf(player.currentMediaItemIndex)
+                if (selected >= 0) order.drop(selected + 1).sortedDescending().forEach { player.removeMediaItem(it) }
+            })
         if (showRemote) RemoteLibraryDialog(remote, onClose = { showRemote = false },
             onPlay = { items, index ->
                 player.setMediaItems(items, index, 0L)

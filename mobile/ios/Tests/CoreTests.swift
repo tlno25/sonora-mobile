@@ -76,4 +76,31 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(fresh.0.first, 2)
         XCTAssertEqual(Set(fresh.0), Set(0...2))
     }
+
+    func testPlaybackSnapshotPersistence() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("source.wav")
+        try Data("fixture".utf8).write(to: source)
+        let a = try importLocalTrack(directory: directory.path, source: source.path, name: "A.wav")
+        let b = try importLocalTrack(directory: directory.path, source: source.path, name: "B.wav")
+        let state = PlaybackSnapshot(trackIds: [a.id, b.id], shuffleOrder: [b.id, a.id],
+            selectedId: b.id, positionMs: 12345, shuffle: true, repeatMode: 2)
+        try savePlaybackSnapshot(directory: directory.path, snapshot: state)
+        let restored = try XCTUnwrap(loadPlaybackSnapshot(directory: directory.path))
+        XCTAssertEqual(restored.trackIds, [a.id, b.id])
+        XCTAssertEqual(restored.shuffleOrder, [b.id, a.id])
+        XCTAssertEqual(restored.selectedId, b.id)
+        XCTAssertEqual(restored.positionMs, 12345)
+        XCTAssertEqual(restored.repeatMode, 2)
+        XCTAssertTrue(restored.shuffle)
+        try FileManager.default.removeItem(at: URL(fileURLWithPath: b.path).deletingLastPathComponent())
+        let repaired = try XCTUnwrap(loadPlaybackSnapshot(directory: directory.path))
+        XCTAssertEqual(repaired.selectedId, a.id)
+        XCTAssertEqual(repaired.positionMs, 0)
+        XCTAssertEqual(repaired.shuffleOrder, [a.id])
+        try savePlaybackSnapshot(directory: directory.path, snapshot: nil)
+        XCTAssertNil(try loadPlaybackSnapshot(directory: directory.path))
+    }
 }

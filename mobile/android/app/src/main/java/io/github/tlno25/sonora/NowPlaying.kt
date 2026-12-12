@@ -45,7 +45,7 @@ internal fun decodeCover(bytes: ByteArray): Bitmap? {
 internal fun NowPlayingDialog(item: MediaItem, artwork: Bitmap?, details: TrackDetails?,
     position: Long, duration: Long, playing: Boolean, shuffle: Boolean, repeat: Int, hasNext: Boolean,
     onClose: () -> Unit, onPlayPause: () -> Unit, onPrevious: () -> Unit, onNext: () -> Unit,
-    onSeek: (Long) -> Unit, onShuffle: () -> Unit, onRepeat: () -> Unit, onImportLyrics: () -> Unit) {
+    onSeek: (Long) -> Unit, onShuffle: () -> Unit, onRepeat: () -> Unit, onImportLyrics: () -> Unit, onShowQueue: () -> Unit) {
     var showLyrics by remember { mutableStateOf(false) }
     var dragging by remember(item.mediaId) { mutableStateOf<Float?>(null) }
     val synced = details?.synced.orEmpty()
@@ -105,7 +105,8 @@ internal fun NowPlayingDialog(item: MediaItem, artwork: Bitmap?, details: TrackD
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onClose) { Text("Done") } }
+        confirmButton = { TextButton(onClick = onClose) { Text("Done") } },
+        dismissButton = { TextButton(onClick = onShowQueue) { Text("Queue") } }
     )
 }
 

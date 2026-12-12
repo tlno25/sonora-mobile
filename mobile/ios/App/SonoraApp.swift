@@ -71,8 +71,13 @@ final class Library: NSObject, ObservableObject {
     private var controlObservation: NSKeyValueObservation?
     private var ended = false
     private var directory: URL?
-    private var queue: [PlaybackEntry] = []
-    private var index: Int?
+    @Published private(set) var queue: [PlaybackEntry] = []
+    @Published private(set) var index: Int?
+    private let snapshotWriter = DispatchQueue(label: "sonora.playback.snapshot", qos: .utility)
+    private var lastSnapshot: PlaybackSnapshot?
+    private var hasSubmittedSnapshot = false
+    private var pendingPosition: Double?
+    private var periodicCheckpoint: Any?
     private var commandTargets: [(MPRemoteCommand, Any)] = []
     private var observers: [NSObjectProtocol] = []
     private var interruptedPlayback = false
@@ -126,10 +131,17 @@ final class Library: NSObject, ObservableObject {
         controlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in self?.updateNowPlaying() }
         }
+        observers.append(notifications.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.persistSnapshot() }
+        })
+        periodicCheckpoint = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 10, preferredTimescale: 600), queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.persistSnapshot() }
+        }
         updateNowPlaying()
     }
 
     deinit {
+        if let periodicCheckpoint { player.removeTimeObserver(periodicCheckpoint) }
         for (command, token) in commandTargets { command.removeTarget(token) }
         for token in observers { NotificationCenter.default.removeObserver(token) }
     }
@@ -192,7 +204,7 @@ final class Library: NSObject, ObservableObject {
         return QueueOrder.nextIndex(index: index, count: queue.count, repeatMode: repeatMode, automatic: false) != nil
     }
 
-    func cycleRepeat() { repeatMode = repeatMode.next; updateNowPlaying() }
+    func cycleRepeat() { repeatMode = repeatMode.next; updateNowPlaying(); persistSnapshot() }
 
     func toggleShuffle() {
         shuffling.toggle()
@@ -207,6 +219,7 @@ final class Library: NSObject, ObservableObject {
             self.index = originalIndex
         }
         updateNowPlaying()
+        persistSnapshot()
     }
 
     private func setQueue(_ entries: [PlaybackEntry], selected: Int) {
@@ -219,6 +232,101 @@ final class Library: NSObject, ObservableObject {
             queue = entries
             open(at: selected)
         }
+    }
+
+    private func persistSnapshot(positionOverride: Double? = nil) {
+        guard let directory else { return }
+        var snapshot: PlaybackSnapshot?
+        if let current, !current.remote, !queue.isEmpty, queue.count <= 10_000,
+           queue.allSatisfy({ !$0.remote }) {
+            let seconds = positionOverride ?? currentTime
+            let milliseconds = UInt64(max(0, min(seconds.isFinite ? seconds * 1000 : 0, 604_800_000)))
+            snapshot = PlaybackSnapshot(trackIds: originalQueue.map(\.id),
+                shuffleOrder: shuffling ? queue.map(\.id) : [],
+                selectedId: current.id, positionMs: milliseconds,
+                shuffle: shuffling, repeatMode: UInt8(repeatMode.rawValue))
+        }
+        if hasSubmittedSnapshot && lastSnapshot == snapshot { return }
+        hasSubmittedSnapshot = true
+        lastSnapshot = snapshot
+        let value = snapshot
+        snapshotWriter.async { [weak self] in
+            do { try savePlaybackSnapshot(directory: directory.path, snapshot: value) }
+            catch {
+                Task { @MainActor [weak self] in
+                    if self?.lastSnapshot == value { self?.hasSubmittedSnapshot = false }
+                }
+            }
+        }
+    }
+
+    private func restoreSnapshot(_ snapshot: PlaybackSnapshot) {
+        let byID = Dictionary(uniqueKeysWithValues: tracks.map { ($0.id, $0) })
+        let original = snapshot.trackIds.compactMap { byID[$0] }.map { PlaybackEntry(local: $0) }
+        guard !original.isEmpty else { return }
+        let entries = Dictionary(uniqueKeysWithValues: original.map { ($0.id, $0) })
+        originalQueue = original
+        shuffling = snapshot.shuffle
+        repeatMode = RepeatMode(rawValue: Int(snapshot.repeatMode)) ?? .off
+        queue = shuffling ? snapshot.shuffleOrder.compactMap { entries[$0] } : original
+        if queue.count != original.count { shuffling = false; queue = original }
+        let selected = queue.firstIndex(where: { $0.id == snapshot.selectedId }) ?? 0
+        let seconds = queue[selected].id == snapshot.selectedId ? Double(snapshot.positionMs) / 1000 : 0
+        open(at: selected, autoplay: false, start: seconds)
+    }
+
+    func selectQueueEntry(_ id: String) {
+        if let selected = queue.firstIndex(where: { $0.id == id }) { open(at: selected) }
+    }
+
+    func canEnqueue(_ track: LocalTrack) -> Bool {
+        !shuffling && current?.remote != true && current?.id != track.id
+    }
+
+    func enqueue(_ track: LocalTrack, next: Bool) {
+        guard canEnqueue(track) else { return }
+        let entry = PlaybackEntry(local: track)
+        guard let current else {
+            originalQueue = [entry]
+            queue = originalQueue
+            open(at: 0, autoplay: false)
+            return
+        }
+        queue.removeAll { $0.id == entry.id }
+        guard let selected = queue.firstIndex(where: { $0.id == current.id }) else { return }
+        queue.insert(entry, at: next ? selected + 1 : queue.count)
+        originalQueue = queue
+        index = selected
+        updateNowPlaying()
+        persistSnapshot()
+    }
+
+    func removeQueueEntry(_ id: String) {
+        guard let current, current.id != id else { return }
+        queue.removeAll { $0.id == id }
+        originalQueue.removeAll { $0.id == id }
+        index = queue.firstIndex { $0.id == current.id }
+        updateNowPlaying()
+        persistSnapshot()
+    }
+
+    func moveQueueEntry(_ id: String, by step: Int) {
+        guard !shuffling, let index, let from = queue.firstIndex(where: { $0.id == id }) else { return }
+        let to = from + step
+        guard from > index, to > index, queue.indices.contains(to) else { return }
+        queue.swapAt(from, to)
+        originalQueue = queue
+        updateNowPlaying()
+        persistSnapshot()
+    }
+
+    func clearUpcoming() {
+        guard let index, queue.indices.contains(index), index + 1 < queue.count else { return }
+        let removed = Set(queue.dropFirst(index + 1).map(\.id))
+        queue.removeSubrange((index + 1)..<queue.count)
+        originalQueue.removeAll { removed.contains($0.id) }
+        updateNowPlaying()
+        persistSnapshot()
     }
 
     private func refreshDetails() {
@@ -267,11 +375,13 @@ final class Library: NSObject, ObservableObject {
                 .appendingPathComponent("Sonora", isDirectory: true)
             let rows = try await Task.detached {
                 _ = try initializeLibrary(directory: folder.path)
-                return (try listLocalTracks(directory: folder.path), try listPlaylists(directory: folder.path))
+                return (try listLocalTracks(directory: folder.path), try listPlaylists(directory: folder.path), try? loadPlaybackSnapshot(directory: folder.path))
             }.value
             directory = folder
             tracks = rows.0
             playlists = rows.1
+            if current == nil, let snapshot = rows.2 { restoreSnapshot(snapshot) }
+            else if current != nil { persistSnapshot() }
         } catch { failure = error.localizedDescription }
     }
 
@@ -313,25 +423,28 @@ final class Library: NSObject, ObservableObject {
         originalQueue = []
         index = nil
         current = nil
+        pendingPosition = nil
         refreshDetails()
         duration = 0
         position = 0
         playing = false
         ended = false
         updateNowPlaying()
+        persistSnapshot()
     }
 
     private var currentTime: Double {
+        if let pendingPosition { return pendingPosition }
         let seconds = player.currentTime().seconds
         return seconds.isFinite ? max(0, seconds) : 0
     }
 
-    private func open(at selected: Int) {
+    private func open(at selected: Int, autoplay: Bool = true, start: Double = 0) {
         guard queue.indices.contains(selected) else { return }
         let track = queue[selected]
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback)
-            try AVAudioSession.sharedInstance().setActive(true)
+            if autoplay { try AVAudioSession.sharedInstance().setActive(true) }
             player.pause()
             itemObservation = nil
             let item = AVPlayerItem(url: track.url)
@@ -340,15 +453,18 @@ final class Library: NSObject, ObservableObject {
             current = track
             refreshDetails()
             duration = track.duration
-            position = 0
+            let initial = start.isFinite ? max(0, min(start, track.duration > 0 ? max(0, track.duration - 0.01) : start)) : 0
+            pendingPosition = initial > 0 ? initial : nil
+            position = initial
             ended = false
-            playing = true
+            playing = autoplay
             itemObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
                 let id = ObjectIdentifier(observed)
                 Task { @MainActor in self?.itemChanged(id: id) }
             }
-            player.play()
+            if autoplay && pendingPosition == nil { player.play() }
             updateNowPlaying()
+            persistSnapshot()
         } catch {
             failure = track.remote ? "Unable to start server playback." : error.localizedDescription
         }
@@ -370,6 +486,20 @@ final class Library: NSObject, ObservableObject {
         } else if item.status == .readyToPlay {
             let seconds = item.duration.seconds
             if seconds.isFinite && seconds > 0 { duration = seconds }
+            if let target = pendingPosition {
+                let time = min(target, duration > 0 ? max(0, duration - 0.01) : target)
+                player.seek(to: CMTime(seconds: time, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] success in
+                    Task { @MainActor in
+                        guard let self, let item = self.player.currentItem, ObjectIdentifier(item) == id,
+                              self.pendingPosition == target else { return }
+                        self.pendingPosition = nil
+                        self.position = success ? time : self.currentTime
+                        if self.playing { self.player.play() }
+                        self.updateNowPlaying()
+                        self.persistSnapshot()
+                    }
+                }
+            }
         }
         updateNowPlaying()
     }
@@ -383,24 +513,37 @@ final class Library: NSObject, ObservableObject {
             playing = false
         } else {
             do {
+                try AVAudioSession.sharedInstance().setCategory(.playback)
                 try AVAudioSession.sharedInstance().setActive(true)
                 if ended {
                     player.seek(to: .zero)
                     ended = false
                 }
-                player.play()
                 playing = true
+                if pendingPosition == nil { player.play() }
             } catch { failure = "Unable to activate playback." }
         }
         position = currentTime
         updateNowPlaying()
+        persistSnapshot()
     }
 
     func seek() {
         guard position.isFinite, duration.isFinite, duration > 0 else { return }
         let target = min(max(position, 0), duration)
         ended = false
-        player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+        pendingPosition = nil
+        guard let item = player.currentItem else { return }
+        let id = ObjectIdentifier(item)
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600)) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let item = self.player.currentItem, ObjectIdentifier(item) == id else { return }
+                if self.playing { self.player.play() }
+                self.updateNowPlaying()
+                self.persistSnapshot()
+            }
+        }
+        persistSnapshot(positionOverride: target)
         updateNowPlaying()
     }
 
@@ -431,6 +574,7 @@ final class Library: NSObject, ObservableObject {
             playing = false
             position = duration
             updateNowPlaying()
+            persistSnapshot()
         }
     }
 
@@ -490,6 +634,12 @@ struct LibraryView: View {
                         }
                     }
                     .contextMenu {
+                        Button("Play next", systemImage: "text.line.first.and.arrowtriangle.forward") {
+                            library.enqueue(track, next: true)
+                        }.disabled(!library.canEnqueue(track))
+                        Button("Add to queue", systemImage: "text.append") {
+                            library.enqueue(track, next: false)
+                        }.disabled(!library.canEnqueue(track))
                         if let selectedPlaylist {
                             Button("Remove from playlist", role: .destructive) {
                                 Task { await library.editPlaylists { try removePlaylistTrack(directory: $0, playlistId: selectedPlaylist, trackId: track.id) } }

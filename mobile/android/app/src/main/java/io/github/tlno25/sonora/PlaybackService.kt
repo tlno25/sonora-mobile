@@ -17,6 +17,7 @@ import androidx.media3.session.MediaSessionService
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
+    private var persistence: PlaybackPersistence? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -25,6 +26,7 @@ class PlaybackService : MediaSessionService() {
             setHandleAudioBecomingNoisy(true)
             setWakeMode(C.WAKE_MODE_LOCAL)
         }
+        persistence = PlaybackPersistence(applicationContext, player)
         val launch = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         session = MediaSession.Builder(this, player)
@@ -56,6 +58,8 @@ class PlaybackService : MediaSessionService() {
         session.takeIf { controllerInfo.packageName == packageName || controllerInfo.isTrusted }
 
     override fun onDestroy() {
+        persistence?.close()
+        persistence = null
         session?.let { it.player.release(); it.release() }
         session = null
         super.onDestroy()
