@@ -1,6 +1,7 @@
 package io.github.tlno25.sonora
 
 import android.net.Uri
+import android.graphics.Bitmap
 import android.content.ComponentName
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -24,6 +25,9 @@ import androidx.media3.session.SessionToken
 import androidx.core.content.ContextCompat
 import com.google.common.util.concurrent.ListenableFuture
 import io.github.tlno25.sonora.core.LocalTrack
+import io.github.tlno25.sonora.core.TrackDetails
+import io.github.tlno25.sonora.core.localTrackDetails
+import io.github.tlno25.sonora.core.saveLocalLyrics
 import io.github.tlno25.sonora.core.LocalPlaylist
 import io.github.tlno25.sonora.core.listPlaylists
 import io.github.tlno25.sonora.core.createPlaylist
@@ -104,12 +108,73 @@ class MainActivity : ComponentActivity() {
         var playlistTrack by remember { mutableStateOf<LocalTrack?>(null) }
         var removePlaylist by remember { mutableStateOf<LocalPlaylist?>(null) }
         var current by remember { mutableStateOf(player.currentMediaItem) }
-        var playing by remember { mutableStateOf(player.isPlaying) }
+        var playing by remember { mutableStateOf(player.playWhenReady && player.playbackState != Player.STATE_ENDED) }
         var loading by remember { mutableStateOf(true) }
         var failure by remember { mutableStateOf<String?>(null) }
         var position by remember { mutableLongStateOf(0) }
         var duration by remember { mutableLongStateOf(0) }
         var seeking by remember { mutableStateOf(false) }
+        var expanded by remember { mutableStateOf(false) }
+        var shuffle by remember { mutableStateOf(player.shuffleModeEnabled) }
+        var repeat by remember { mutableIntStateOf(player.repeatMode) }
+        var hasNext by remember { mutableStateOf(player.hasNextMediaItem()) }
+        var details by remember { mutableStateOf<TrackDetails?>(null) }
+        var artwork by remember { mutableStateOf<Bitmap?>(null) }
+        var detailRevision by remember { mutableIntStateOf(0) }
+        var lyricTarget by remember { mutableStateOf<String?>(null) }
+
+        LaunchedEffect(current?.mediaId, detailRevision) {
+            details = null
+            artwork = null
+            val id = current?.mediaId ?: return@LaunchedEffect
+            if (!id.startsWith("remote:")) {
+                try {
+                    val result = withContext(Dispatchers.IO) {
+                        val data = localTrackDetails(filesDir.absolutePath, id)
+                        data to decodeCover(data.artwork)
+                    }
+                    details = result.first
+                    artwork = result.second
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { /* Missing metadata must not prevent playback. */ }
+            }
+        }
+        val openLyrics = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            val id = lyricTarget
+            lyricTarget = null
+            if (uri != null && id != null) scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        val temp = File.createTempFile("lyrics-", ".tmp", cacheDir)
+                        try {
+                            val input = contentResolver.openInputStream(uri) ?: error("Cannot open lyrics")
+                            input.use { stream -> temp.outputStream().use { output ->
+                                val buffer = ByteArray(8192)
+                                var total = 0
+                                while (true) {
+                                    val count = stream.read(buffer)
+                                    if (count < 0) break
+                                    total += count
+                                    check(total <= 256 * 1024) { "Lyrics file is too large" }
+                                    output.write(buffer, 0, count)
+                                }
+                            } }
+                            saveLocalLyrics(filesDir.absolutePath, id, temp.absolutePath)
+                        } finally { temp.delete() }
+                    }
+                    detailRevision++
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { failure = e.localizedMessage ?: "Lyrics import failed" }
+            }
+        }
+        fun togglePlayback() {
+            if (player.playWhenReady && player.playbackState != Player.STATE_ENDED) player.pause()
+            else {
+                if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
+                player.play()
+            }
+        }
+
 
         LaunchedEffect(Unit) {
             try {
@@ -124,7 +189,12 @@ class MainActivity : ComponentActivity() {
         }
         DisposableEffect(player) {
             val listener = object : Player.Listener {
-                override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
+                override fun onEvents(source: Player, events: Player.Events) {
+                    shuffle = source.shuffleModeEnabled
+                    repeat = source.repeatMode
+                    hasNext = source.hasNextMediaItem()
+                    playing = source.playWhenReady && source.playbackState != Player.STATE_ENDED
+                }
                 override fun onMediaItemTransition(item: MediaItem?, reason: Int) { current = item }
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                     failure = if (player.currentMediaItem?.mediaId?.startsWith("remote:") == true) "Server playback failed" else error.localizedMessage ?: "Playback failed"
@@ -212,7 +282,16 @@ class MainActivity : ComponentActivity() {
                 }
                 current?.let { item ->
                     HorizontalDivider()
-                    Text(item.mediaMetadata.title?.toString() ?: "Audio", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp))
+                    Row(Modifier.fillMaxWidth().clickable { expanded = true }.padding(top = 12.dp),
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        CoverArtwork(artwork, Modifier.size(48.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(item.mediaMetadata.title?.toString() ?: "Audio", style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                            Text(item.mediaMetadata.artist?.toString().orEmpty(), style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                        }
+                        TextButton(onClick = { expanded = true }) { Text("Open") }
+                    }
                     Slider(value = position.coerceIn(0, duration).toFloat(), onValueChange = {
                         seeking = true
                         position = it.toLong()
@@ -222,16 +301,24 @@ class MainActivity : ComponentActivity() {
                     }, valueRange = 0f..duration.coerceAtLeast(1).toFloat(), enabled = duration > 0)
                     Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                         TextButton(onClick = { player.seekToPrevious() }) { Text("Previous") }
-                        Button(onClick = {
-                            if (player.isPlaying) player.pause() else {
-                                if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
-                                player.play()
-                            }
-                        }) { Text(if (playing) "Pause" else "Play") }
-                        TextButton(enabled = player.hasNextMediaItem(), onClick = { player.seekToNextMediaItem() }) { Text("Next") }
+                        Button(onClick = { togglePlayback() }) { Text(if (playing) "Pause" else "Play") }
+                        TextButton(enabled = hasNext, onClick = { player.seekToNextMediaItem() }) { Text("Next") }
                     }
                 }
             }
+        }
+        if (expanded) current?.let { item ->
+            NowPlayingDialog(item, artwork, details, position, duration, playing, shuffle, repeat, hasNext,
+                onClose = { expanded = false }, onPlayPause = { togglePlayback() },
+                onPrevious = { player.seekToPrevious() }, onNext = { player.seekToNextMediaItem() },
+                onSeek = { player.seekTo(it.coerceIn(0, duration)) },
+                onShuffle = { player.shuffleModeEnabled = !shuffle },
+                onRepeat = { player.repeatMode = when (repeat) {
+                    Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                    Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                    else -> Player.REPEAT_MODE_OFF
+                } },
+                onImportLyrics = { lyricTarget = item.mediaId; openLyrics.launch(arrayOf("text/*", "application/octet-stream")) })
         }
         if (showRemote) RemoteLibraryDialog(remote, onClose = { showRemote = false },
             onPlay = { items, index ->

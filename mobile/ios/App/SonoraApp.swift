@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 import AVFoundation
 import Combine
 import MediaPlayer
+import UIKit
 
 @main
 struct SonoraApp: App {
@@ -50,6 +51,13 @@ final class Library: NSObject, ObservableObject {
     @Published var position = 0.0
     @Published private(set) var loading = true
     @Published var failure: String?
+    @Published private(set) var details: TrackDetails?
+    @Published private(set) var artwork: UIImage?
+    @Published private(set) var shuffling = false
+    @Published private(set) var repeatMode: RepeatMode = .off
+    var isExpandedSeeking = false
+    private var detailTask: Task<Void, Never>?
+    private var originalQueue: [PlaybackEntry] = []
     private let player = AVPlayer()
     private var itemObservation: NSKeyValueObservation?
     private var controlObservation: NSKeyValueObservation?
@@ -140,7 +148,7 @@ final class Library: NSObject, ObservableObject {
         center.nextTrackCommand.isEnabled = hasNext
         center.changePlaybackPositionCommand.isEnabled = duration > 0
         guard let track = current else { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil; return }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+        var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.artist,
             MPMediaItemPropertyAlbumTitle: track.album,
@@ -148,6 +156,10 @@ final class Library: NSObject, ObservableObject {
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
             MPNowPlayingInfoPropertyPlaybackRate: player.rate
         ]
+        if let artwork {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: artwork.size) { _ in artwork }
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
     func editPlaylists(_ operation: @escaping @Sendable (String) throws -> Void) async {
@@ -167,7 +179,70 @@ final class Library: NSObject, ObservableObject {
         return playlist.trackIds.compactMap { map[$0] }
     }
 
-    var hasNext: Bool { index.map { $0 + 1 < queue.count } ?? false }
+    var hasNext: Bool {
+        guard let index else { return false }
+        return QueueOrder.nextIndex(index: index, count: queue.count, repeatMode: repeatMode, automatic: false) != nil
+    }
+
+    func cycleRepeat() { repeatMode = repeatMode.next; updateNowPlaying() }
+
+    func toggleShuffle() {
+        shuffling.toggle()
+        guard let index, queue.indices.contains(index) else { return }
+        let id = queue[index].id
+        if shuffling {
+            let ordered = QueueOrder.shuffled(queue, selected: index, preservePrefix: true)
+            queue = ordered.0
+            self.index = ordered.1
+        } else if let originalIndex = originalQueue.firstIndex(where: { $0.id == id }) {
+            queue = originalQueue
+            self.index = originalIndex
+        }
+        updateNowPlaying()
+    }
+
+    private func setQueue(_ entries: [PlaybackEntry], selected: Int) {
+        originalQueue = entries
+        if shuffling {
+            let ordered = QueueOrder.shuffled(entries, selected: selected, preservePrefix: false)
+            queue = ordered.0
+            open(at: ordered.1)
+        } else {
+            queue = entries
+            open(at: selected)
+        }
+    }
+
+    private func refreshDetails() {
+        detailTask?.cancel()
+        details = nil
+        artwork = nil
+        guard let directory, let track = current, !track.remote else { return }
+        let id = track.id
+        detailTask = Task { [weak self] in
+            let result = await Task.detached(priority: .utility) {
+                try? localTrackDetails(directory: directory.path, trackId: id)
+            }.value
+            guard !Task.isCancelled, let self, self.current?.id == id, let result else { return }
+            let image = await Task.detached(priority: .utility) { CoverDecoder.decode(Data(result.artwork)) }.value
+            guard !Task.isCancelled, self.current?.id == id else { return }
+            self.details = result
+            self.artwork = image
+            self.updateNowPlaying()
+        }
+    }
+
+    func importLyrics(_ source: URL, trackID: String) async {
+        guard let directory else { return }
+        do {
+            try await Task.detached {
+                let scoped = source.startAccessingSecurityScopedResource()
+                defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+                try saveLocalLyrics(directory: directory.path, trackId: trackID, source: source.path)
+            }.value
+            if current?.id == trackID { refreshDetails() }
+        } catch { failure = error.localizedDescription }
+    }
 
     func load() async {
         guard directory == nil else { return }
@@ -208,14 +283,12 @@ final class Library: NSObject, ObservableObject {
     func play(_ track: LocalTrack, in songs: [LocalTrack]? = nil) {
         let context = songs ?? tracks
         guard let selected = context.firstIndex(where: { $0.id == track.id }) else { return }
-        queue = context.map { PlaybackEntry(local: $0) }
-        open(at: selected)
+        setQueue(context.map { PlaybackEntry(local: $0) }, selected: selected)
     }
 
     func playRemote(_ entries: [PlaybackEntry], at selected: Int) {
         guard entries.indices.contains(selected) else { return }
-        queue = entries
-        open(at: selected)
+        setQueue(entries, selected: selected)
     }
 
     func disconnectRemote() {
@@ -224,8 +297,10 @@ final class Library: NSObject, ObservableObject {
         itemObservation = nil
         player.replaceCurrentItem(with: nil)
         queue = []
+        originalQueue = []
         index = nil
         current = nil
+        refreshDetails()
         duration = 0
         position = 0
         playing = false
@@ -250,6 +325,7 @@ final class Library: NSObject, ObservableObject {
             player.replaceCurrentItem(with: item)
             index = selected
             current = track
+            refreshDetails()
             duration = track.duration
             position = 0
             ended = false
@@ -322,12 +398,12 @@ final class Library: NSObject, ObservableObject {
     }
 
     func next() {
-        guard let index, hasNext else { return }
-        open(at: index + 1)
+        guard let index, let next = QueueOrder.nextIndex(index: index, count: queue.count, repeatMode: repeatMode, automatic: false) else { return }
+        open(at: next)
     }
 
     func update(seeking: Bool) {
-        if !seeking { position = duration > 0 ? min(currentTime, duration) : 0 }
+        if !seeking && !isExpandedSeeking { position = duration > 0 ? min(currentTime, duration) : 0 }
         if let item = player.currentItem {
             let seconds = item.duration.seconds
             if seconds.isFinite && seconds > 0 && abs(seconds - duration) > 0.1 { duration = seconds }
@@ -336,7 +412,7 @@ final class Library: NSObject, ObservableObject {
 
     private func finished(id: ObjectIdentifier) {
         guard let item = player.currentItem, ObjectIdentifier(item) == id else { return }
-        if hasNext { next() }
+        if let index, let next = QueueOrder.nextIndex(index: index, count: queue.count, repeatMode: repeatMode, automatic: true) { open(at: next) }
         else {
             ended = true
             playing = false
@@ -351,6 +427,7 @@ struct LibraryView: View {
     @ObservedObject var library: Library
     @StateObject private var remote = RemoteLibrary()
     @State private var showRemote = false
+    @State private var showPlayer = false
     @State private var importing = false
     @State private var query = ""
     @State private var newPlaylist = false
@@ -439,6 +516,7 @@ struct LibraryView: View {
             .sheet(isPresented: $showRemote) {
                 RemoteLibraryView(model: remote, library: library)
             }
+            .sheet(isPresented: $showPlayer) { NowPlayingView(library: library) }
             .safeAreaInset(edge: .bottom) { playerControls }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.audio]) { result in
                 switch result {
@@ -457,10 +535,19 @@ struct LibraryView: View {
     @ViewBuilder private var playerControls: some View {
         if let track = library.current {
             VStack(alignment: .leading, spacing: 8) {
-                Text(track.title).font(.headline).lineLimit(1)
-                if !track.artist.isEmpty {
-                    Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
+                Button { showPlayer = true } label: {
+                    HStack(spacing: 12) {
+                        CoverArtwork(image: library.artwork).frame(width: 48, height: 48)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(track.title).font(.headline).lineLimit(1)
+                            if !track.artist.isEmpty {
+                                Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.up").foregroundStyle(.secondary)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel("Open now playing")
                 Slider(value: $library.position, in: 0...max(library.duration, 1), onEditingChanged: {
                     seeking = $0
                     if !$0 { library.seek() }

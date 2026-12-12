@@ -1,3 +1,4 @@
+mod track_details;
 mod library;
 mod playlists;
 mod subsonic;

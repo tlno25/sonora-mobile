@@ -1,0 +1,115 @@
+package io.github.tlno25.sonora
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.dp
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import io.github.tlno25.sonora.core.TrackDetails
+
+@Composable
+internal fun CoverArtwork(bitmap: Bitmap?, modifier: Modifier = Modifier) {
+    Surface(modifier = modifier, shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceVariant) {
+        if (bitmap != null) Image(bitmap.asImageBitmap(), contentDescription = "Album artwork",
+            contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("♪", style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+internal fun decodeCover(bytes: ByteArray): Bitmap? {
+    if (bytes.isEmpty()) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1024) sample *= 2
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+}
+
+@Composable
+internal fun NowPlayingDialog(item: MediaItem, artwork: Bitmap?, details: TrackDetails?,
+    position: Long, duration: Long, playing: Boolean, shuffle: Boolean, repeat: Int, hasNext: Boolean,
+    onClose: () -> Unit, onPlayPause: () -> Unit, onPrevious: () -> Unit, onNext: () -> Unit,
+    onSeek: (Long) -> Unit, onShuffle: () -> Unit, onRepeat: () -> Unit, onImportLyrics: () -> Unit) {
+    var showLyrics by remember { mutableStateOf(false) }
+    var dragging by remember(item.mediaId) { mutableStateOf<Float?>(null) }
+    val synced = details?.synced.orEmpty()
+    val active = synced.indexOfLast { it.startMs <= position.coerceAtLeast(0).toULong() }
+    val listState = rememberLazyListState()
+    LaunchedEffect(item.mediaId, showLyrics, active) {
+        if (showLyrics && active >= 0) listState.animateScrollToItem(active)
+    }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Now playing") },
+        text = {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (!showLyrics) {
+                    CoverArtwork(artwork, Modifier.size(220.dp))
+                } else if (synced.isNotEmpty()) {
+                    LazyColumn(Modifier.fillMaxWidth().height(210.dp), state = listState,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        itemsIndexed(synced) { index, line ->
+                            TextButton(onClick = { onSeek(line.startMs.coerceAtMost(Long.MAX_VALUE.toULong()).toLong()) }) {
+                                Text(line.text, color = if (index == active) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = if (index == active) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                } else {
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 210.dp)) {
+                        item { Text(details?.plain?.takeIf { it.isNotBlank() } ?: "No lyrics available.") }
+                    }
+                }
+                Text(item.mediaMetadata.title?.toString() ?: "Audio", style = MaterialTheme.typography.titleLarge)
+                Text(item.mediaMetadata.artist?.toString().orEmpty(), style = MaterialTheme.typography.bodyMedium)
+                Slider(value = (dragging ?: position.toFloat()).coerceIn(0f, duration.coerceAtLeast(1).toFloat()),
+                    onValueChange = { dragging = it }, onValueChangeFinished = {
+                        dragging?.let { onSeek(it.toLong()) }; dragging = null
+                    }, valueRange = 0f..duration.coerceAtLeast(1).toFloat(), enabled = duration > 0)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(formatTime(dragging?.toLong() ?: position))
+                    Text(formatTime(duration))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = onPrevious) { Text("Previous") }
+                    Button(onClick = onPlayPause) { Text(if (playing) "Pause" else "Play") }
+                    TextButton(onClick = onNext, enabled = hasNext) { Text("Next") }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    FilterChip(selected = shuffle, onClick = onShuffle, label = { Text("Shuffle") })
+                    FilterChip(selected = repeat != Player.REPEAT_MODE_OFF, onClick = onRepeat, label = {
+                        Text(when (repeat) { Player.REPEAT_MODE_ONE -> "Repeat one"; Player.REPEAT_MODE_ALL -> "Repeat all"; else -> "Repeat off" })
+                    })
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton(onClick = { showLyrics = !showLyrics }) { Text(if (showLyrics) "Artwork" else "Lyrics") }
+                    if (showLyrics && !item.mediaId.startsWith("remote:")) TextButton(onClick = onImportLyrics) { Text("Import lyrics") }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("Done") } }
+    )
+}
+
+private fun formatTime(ms: Long): String {
+    val seconds = ms.coerceAtLeast(0) / 1000
+    return "%d:%02d".format(seconds / 60, seconds % 60)
+}
