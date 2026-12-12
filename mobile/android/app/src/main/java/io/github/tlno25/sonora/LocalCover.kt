@@ -18,7 +18,7 @@ private val thumbs = object : LruCache<String, Thumbnail>(16 * 1024 * 1024) {
 }
 private val artworkDispatcher = Dispatchers.IO.limitedParallelism(2)
 
-@Composable internal fun LocalCover(directory: String, id: String?, size: Dp = 40.dp) {
+@Composable internal fun LocalCover(directory: String, id: String?, size: Dp = 40.dp, modifier: Modifier = Modifier.size(size)) {
     val pixels = (size.value * 3).toInt().coerceIn(96, 384)
     val cacheKey = "$directory:$id:$pixels"
     var bitmap by remember(cacheKey) { mutableStateOf<Bitmap?>(thumbs.get(cacheKey)?.image) }
@@ -37,5 +37,5 @@ private val artworkDispatcher = Dispatchers.IO.limitedParallelism(2)
             catch (_: Exception) { /* Missing artwork is normal. */ }
         }
     }
-    CoverArtwork(bitmap, Modifier.size(size))
+    CoverArtwork(bitmap, modifier)
 }

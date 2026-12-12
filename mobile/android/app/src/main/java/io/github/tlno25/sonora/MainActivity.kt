@@ -367,6 +367,14 @@ class MainActivity : ComponentActivity() {
             visibleTracks.groupBy { groupKey(it) }.entries.sortedBy { it.key.first.lowercase() }
         }
         val showingGroups = selectedPlaylist == null && group == null && (browse == "Albums" || browse == "Artists")
+        val albumShelves = remember(tracks) {
+            tracks.filter { it.album.isNotBlank() }.groupBy { it.album to it.albumArtist.ifBlank { "Unknown artist" } }
+                .entries.sortedBy { it.key.first.lowercase() }.take(12)
+        }
+        val recentTracks = remember(tracks, recents) {
+            val byId = tracks.associateBy { it.id }
+            recents.mapNotNull { byId[it] }.take(6)
+        }
         fun navigate(page: String) {
             selectedPlaylist = null
             group = null
@@ -382,6 +390,11 @@ class MainActivity : ComponentActivity() {
             BoxWithConstraints(Modifier.padding(insets).fillMaxSize()) {
                 val workspaceWidth = maxWidth
                 val wide = workspaceWidth >= 720.dp
+                val queueVisible = wide && showQueueSidebar && workspaceWidth >= 900.dp
+                val contentWidth = (workspaceWidth - (if (wide) 211.dp else 0.dp) -
+                    (if (queueVisible) 246.dp else 0.dp) - 32.dp).coerceAtLeast(130.dp)
+                val cardColumns = ((contentWidth.value + 16f) / 146f).toInt().coerceAtLeast(1)
+                val cardWidth = ((contentWidth - (16.dp * (cardColumns - 1))) / cardColumns).coerceAtMost(190.dp)
                 Row(Modifier.fillMaxSize()) {
                     if (wide) {
                         Column(Modifier.width(210.dp).fillMaxHeight().background(MaterialTheme.colorScheme.surfaceContainerLowest)
@@ -434,7 +447,7 @@ class MainActivity : ComponentActivity() {
                 group?.let { selected ->
                     TextButton(onClick = { group = null }) { Text("Back · " + selected.first) }
                 }
-                if (browse == "Playlists" || selectedPlaylist != null || browse == "Home") {
+                if (browse == "Playlists" || selectedPlaylist != null) {
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         Text("Playlists", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                         TransportButton(R.drawable.sonora_plus, "New playlist") { playlistName = ""; newPlaylist = true }
@@ -460,13 +473,51 @@ class MainActivity : ComponentActivity() {
                     if (browse == "Home") item {
                         Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Your music", modifier = Modifier.testTag("home-heading"), style = MaterialTheme.typography.headlineLarge)
-                            Text("One library. All your music.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(if (loading) "Loading library…" else if (tracks.isEmpty()) "Import music to start listening." else "One library. All your music.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(onClick = { navigate("Songs") }, modifier = Modifier.testTag("navigate-songs")) { Text("${tracks.size} songs") }
                                 OutlinedButton(onClick = { navigate("Favorites") }) { Text("${favorites.size} favorites") }
                             }
                             TextButton(onClick = { navigate("Recents") }) { Text("Recently played") }
                             TextButton(onClick = { navigate("Services") }) { Text("Connect a music service") }
+                        }
+                    }
+                    if (browse == "Home" && albumShelves.isNotEmpty()) {
+                        item {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                Text("Albums", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                                TextButton(onClick = { navigate("Albums") }) { Text("See all") }
+                            }
+                            androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                items(albumShelves) { album ->
+                                    LibraryCard(filesDir.absolutePath, album.value.first().id, album.key.first, album.key.second, 148.dp) {
+                                        navigate("Albums"); group = album.key
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (browse == "Home" && recentTracks.isNotEmpty()) {
+                        item {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                Text("Recently played", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                                TextButton(onClick = { navigate("Recents") }) { Text("See all") }
+                            }
+                        }
+                        items(recentTracks, key = { "recent:" + it.id }) { track ->
+                            ListItem(headlineContent = { Text(track.title, maxLines = 1) },
+                                supportingContent = { Text(track.artist, maxLines = 1) },
+                                leadingContent = { LocalCover(filesDir.absolutePath, track.id) },
+                                modifier = Modifier.clickable { playTrack(recentTracks, track) })
+                        }
+                    }
+                    if (browse == "Home" && playlists.isNotEmpty()) item {
+                        Text("Playlists", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 12.dp))
+                        androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(playlists, key = { it.id }) { playlist ->
+                                FilterChip(selected = false, onClick = { navigate("Songs"); selectedPlaylist = playlist.id },
+                                    label = { Text(playlist.name) }, leadingIcon = { SonoraIcon(R.drawable.sonora_list_music) })
+                            }
                         }
                     }
                     if (browse == "Services") item {
@@ -483,7 +534,7 @@ class MainActivity : ComponentActivity() {
                         }
                         if (recents.isEmpty()) Text("No recent local playback.")
                     }
-                    if (browse != "Services" && browse != "Playlists") {
+                    if (browse != "Services" && browse != "Playlists" && browse != "Home") {
                     if (!loading && tracks.isEmpty()) item { Text("Import an audio file to start listening.", modifier = Modifier.padding(vertical = 16.dp)) }
                     if (browse == "Albums" && group != null) item {
                         Column(Modifier.padding(vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -502,11 +553,15 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if (showingGroups) {
-                        items(groups) { entry ->
-                            ListItem(headlineContent = { Text(entry.key.first) },
-                                leadingContent = { LocalCover(filesDir.absolutePath, entry.value.firstOrNull()?.id, 48.dp) },
-                                supportingContent = { Text(listOf(entry.key.second, "${entry.value.size} songs").filter { it.isNotBlank() }.joinToString(" · ")) },
-                                modifier = Modifier.clickable { group = entry.key })
+                        items(groups.chunked(cardColumns)) { row ->
+                            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                for (entry in row) {
+                                    LibraryCard(filesDir.absolutePath, entry.value.firstOrNull()?.id, entry.key.first,
+                                        listOf(entry.key.second, "${entry.value.size} songs").filter { it.isNotBlank() }.joinToString(" · "),
+                                        cardWidth, round = browse == "Artists") { group = entry.key }
+                                }
+                            }
                         }
                     } else items(visibleTracks, key = { it.id }) { track ->
                         ListItem(

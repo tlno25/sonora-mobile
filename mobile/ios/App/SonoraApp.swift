@@ -717,6 +717,11 @@ final class Library: NSObject, ObservableObject {
 
 }
 
+private struct LibraryWidthKey: PreferenceKey {
+    static var defaultValue: CGFloat = 320
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
 struct LibraryView: View {
     @ObservedObject var library: Library
     @StateObject private var remote = RemoteLibrary()
@@ -737,6 +742,7 @@ struct LibraryView: View {
     @State private var query = ""
     @State private var browse = "Home"
     @State private var selectedGroup: LibraryGroup?
+    @State private var libraryWidth: CGFloat = 320
     private struct LibraryGroup: Hashable {
         let name: String
         let subtitle: String
@@ -751,10 +757,38 @@ struct LibraryView: View {
     private var showingGroups: Bool {
         selectedPlaylist == nil && selectedGroup == nil && (browse == "Albums" || browse == "Artists")
     }
-    private var groups: [LibraryGroup] {
-        Set(visibleTracks.map(groupKey)).sorted {
-            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
-        }
+    private struct GroupCard: Identifiable {
+        var id: LibraryGroup { group }
+        let group: LibraryGroup
+        let firstID: String?
+        let count: Int
+    }
+    private func groupCards(_ tracks: [LocalTrack], key: (LocalTrack) -> LibraryGroup) -> [GroupCard] {
+        Dictionary(grouping: tracks, by: key).map { group, rows in
+            GroupCard(group: group, firstID: rows.first?.id, count: rows.count)
+        }.sorted { $0.group.name.localizedCaseInsensitiveCompare($1.group.name) == .orderedAscending }
+    }
+    private var groups: [GroupCard] { groupCards(visibleTracks, key: groupKey) }
+    private var homeAlbums: [GroupCard] {
+        Array(groupCards(library.tracks.filter { !$0.album.isEmpty }) {
+            LibraryGroup(name: $0.album, subtitle: $0.albumArtist.isEmpty ? "Unknown artist" : $0.albumArtist)
+        }.prefix(12))
+    }
+    private var homeRecent: [LocalTrack] {
+        let byID = Dictionary(uniqueKeysWithValues: library.tracks.map { ($0.id,$0) })
+        return Array(library.recentIDs.compactMap { byID[$0] }.prefix(6))
+    }
+
+    private func groupCard(_ card: GroupCard, size: CGFloat = 148, artist: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 5) {
+                LocalCover(directory: library.artworkDirectory, trackID: card.firstID, size: size)
+                    .clipShape(RoundedRectangle(cornerRadius: artist ? size/2 : 8))
+                Text(card.group.name).font(.subheadline.weight(.semibold)).lineLimit(1).foregroundStyle(palette.foreground)
+                Text([card.group.subtitle, "\(card.count) songs"].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(palette.muted).lineLimit(1)
+            }.frame(width: size, alignment: .leading).contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
     @State private var newPlaylist = false
     @State private var playlistName = ""
@@ -861,7 +895,8 @@ struct LibraryView: View {
                     Section {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Your music").font(.largeTitle.bold())
-                            Text("One library. All your music.").foregroundStyle(palette.muted)
+                            Text(library.loading ? "Loading library…" : (library.tracks.isEmpty ? "Import music to start listening." : "One library. All your music."))
+                                .foregroundStyle(palette.muted)
                             HStack(spacing: 8) {
                                 Button { navigate("Songs") } label: { Label("\(library.tracks.count) songs", systemImage: "music.note") }
                                 Button { navigate("Favorites") } label: { Label("\(library.favorites.count) favorites", systemImage: "heart") }
@@ -869,6 +904,38 @@ struct LibraryView: View {
                             Button { navigate("Recents") } label: { Label("Recently played", systemImage: "clock") }
                             Button { navigate("Services") } label: { Label("Connect a music service", systemImage: "radio") }
                         }.padding(.vertical, 16)
+                    }
+                }
+                if browse == "Home", !homeAlbums.isEmpty {
+                    Section {
+                        ScrollView(.horizontal) {
+                            LazyHStack(alignment: .top, spacing: 16) {
+                                ForEach(homeAlbums) { card in
+                                    groupCard(card) { navigate("Albums"); selectedGroup = card.group }
+                                }
+                            }
+                        }.scrollIndicators(.hidden)
+                    } header: {
+                        HStack {
+                            Text("Albums")
+                            Spacer()
+                            Button("See all") { navigate("Albums") }
+                        }
+                    }
+                }
+                if browse == "Home", !homeRecent.isEmpty {
+                    Section("Recently played") {
+                        ForEach(homeRecent, id: \.id) { track in
+                            Button { library.play(track, in: homeRecent) } label: {
+                                HStack(spacing: 12) {
+                                    LocalCover(directory: library.artworkDirectory, trackID: track.id, size: 40)
+                                    VStack(alignment: .leading) {
+                                        Text(track.title).foregroundStyle(palette.foreground)
+                                        Text(track.artist).font(.caption).foregroundStyle(palette.muted)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 if browse == "Services" {
@@ -902,7 +969,7 @@ struct LibraryView: View {
                     }
                     if library.recentIDs.isEmpty { Text("No recent local playback.").foregroundStyle(.secondary) }
                 }
-                if browse != "Services" && browse != "Playlists" {
+                if browse != "Services" && browse != "Playlists" && browse != "Home" {
                 if library.loading { ProgressView() }
                 if !library.loading && library.tracks.isEmpty {
                     ContentUnavailableView("No music", systemImage: "music.note",
@@ -925,18 +992,18 @@ struct LibraryView: View {
                     }.padding(.vertical, 10)
                 }
                 if showingGroups {
-                    ForEach(groups, id: \.self) { group in
-                        Button { selectedGroup = group } label: {
-                            HStack(spacing: 12) {
-                                LocalCover(directory: library.artworkDirectory, trackID: visibleTracks.first(where: { groupKey($0) == group })?.id, size: 48)
-                                VStack(alignment: .leading) {
-                                    Text(group.name).foregroundStyle(.primary)
-                                    if !group.subtitle.isEmpty { Text(group.subtitle).font(.caption).foregroundStyle(.secondary) }
-                                }
-                                Spacer()
-                                SonoraIcon(name: "chevron-left", size: 14).rotationEffect(.degrees(180)).foregroundStyle(palette.muted)
+                    // Break rows into small groups so List virtualizes them even
+                    // for a large library; match the upstream 130–190pt cards.
+                    let columns = max(1, Int((libraryWidth + 16) / 146))
+                    let size = max(100, min(190, (libraryWidth - CGFloat(columns - 1) * 16) / CGFloat(columns)))
+                    let cards = groups
+                    ForEach(Array(stride(from: 0, to: cards.count, by: columns)), id: \.self) { start in
+                        HStack(alignment: .top, spacing: 16) {
+                            ForEach(Array(cards[start..<min(start + columns,cards.count)])) { card in
+                                groupCard(card, size: size, artist: browse == "Artists") { selectedGroup = card.group }
                             }
-                        }
+                            Spacer(minLength: 0)
+                        }.listRowSeparator(.hidden)
                     }
                 } else {
                 ForEach(visibleTracks, id: \.id) { track in
@@ -997,6 +1064,14 @@ struct LibraryView: View {
                 }
                 }
                 }
+            }
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.preference(key: LibraryWidthKey.self, value: proxy.size.width)
+                }
+            }
+            .onPreferenceChange(LibraryWidthKey.self) { width in
+                if width > 100 { libraryWidth = width - 40 }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)

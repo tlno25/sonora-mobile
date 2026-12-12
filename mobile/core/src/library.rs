@@ -7,6 +7,8 @@ use lofty::prelude::{Accessor, ItemKey};
 use lofty::probe::Probe;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+use serde_json::{Value, json};
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct LocalTrack {
@@ -71,21 +73,88 @@ pub fn import_local_track(directory: String, source: String, name: String) -> Re
     result
 }
 
+// Reuse the desktop cache database and local_files index. Metadata is
+// reconstructable; a damaged or unavailable cache must never hide music.
+// Store relative names, not sandbox paths (iOS can relocate app containers).
+fn file_stamp(metadata: &fs::Metadata) -> Option<(i64,i64)> {
+    let mtime = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
+    Some((i64::try_from(mtime).ok()?, i64::try_from(metadata.len()).ok()?))
+}
+fn cache_value(track: &LocalTrack) -> String {
+    json!({
+        "version": 1, "title": track.title, "artist": track.artist, "album": track.album,
+        "album_artist": track.album_artist, "disc": track.disc_number,
+        "track": track.track_number, "duration_ms": track.duration_ms
+    }).to_string()
+}
+fn cached_track(id: String, path: &Path, raw: &str) -> Option<LocalTrack> {
+    let value: Value = serde_json::from_str(raw).ok()?;
+    if value["version"].as_u64()? != 1 { return None; }
+    Some(LocalTrack {
+        id, path: path.to_string_lossy().into_owned(),
+        title: value["title"].as_str()?.into(),
+        artist: value["artist"].as_str()?.into(),
+        album: value["album"].as_str()?.into(),
+        album_artist: value["album_artist"].as_str()?.into(),
+        disc_number: u32::try_from(value["disc"].as_u64()?).ok()?,
+        track_number: u32::try_from(value["track"].as_u64()?).ok()?,
+        duration_ms: value["duration_ms"].as_u64()?,
+    })
+}
+fn valid_track_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
 #[uniffi::export]
 pub fn list_local_tracks(directory: String) -> Result<Vec<LocalTrack>, CoreError> {
-    let root = Path::new(&directory).join("Music");
+    let base = Path::new(&directory);
+    let root = base.join("Music");
     fs::create_dir_all(&root).map_err(storage_error)?;
+    let cache = storage::Cache::at(base.join("cache.sqlite"));
+    let mut connection = cache.open().ok();
     let mut tracks = Vec::new();
+    let mut updates = Vec::new();
     for entry in fs::read_dir(root).map_err(storage_error)? {
         let entry = entry.map_err(storage_error)?;
         let id = entry.file_name().to_string_lossy().into_owned();
-        if id.starts_with('.') || !entry.file_type().map_err(storage_error)?.is_dir() { continue; }
+        if !valid_track_id(&id) || !entry.file_type().map_err(storage_error)?.is_dir() { continue; }
         let mut files = fs::read_dir(entry.path()).map_err(storage_error)?
             .collect::<Result<Vec<_>, _>>().map_err(storage_error)?;
         files.sort_by_key(|file| file.file_name());
-        if let Some(file) = files.into_iter().find(|file| file.file_type().is_ok_and(|t| t.is_file())) {
-            tracks.push(describe(id, file.path()));
+        let Some(file) = files.into_iter().find(|file| file.file_type().is_ok_and(|t| t.is_file())) else { continue; };
+        let path = file.path();
+        let relative = format!("{id}/{}", file.file_name().to_string_lossy());
+        let stamp = file.metadata().ok().and_then(|meta| file_stamp(&meta));
+        let cached = stamp.and_then(|(mtime,size)| {
+            let conn = connection.as_ref()?;
+            let mut stmt = conn.prepare_cached("SELECT track FROM local_files WHERE path=?1 AND mtime=?2 AND size=?3").ok()?;
+            let raw: String = stmt.query_row((&relative,mtime,size), |row| row.get(0)).ok()?;
+            cached_track(id.clone(),&path,&raw)
+        });
+        if let Some(track) = cached {
+            tracks.push(track);
+            continue;
         }
+        let track = describe(id.clone(),path);
+        if let Some((mtime,size)) = stamp {
+            updates.push((relative,id,mtime,size,cache_value(&track)));
+        }
+        tracks.push(track);
+    }
+    if let Some(conn) = connection.as_mut().filter(|_| !updates.is_empty()) {
+        // No SQLite write lock is held while audio tags are read.
+        let _ = (|| {
+            let tx = conn.transaction()?;
+            {
+                let mut insert = tx.prepare_cached("INSERT INTO local_files (path,parent,mtime,size,track)
+                    VALUES (?1,?2,?3,?4,?5) ON CONFLICT(path) DO UPDATE SET
+                    parent=excluded.parent,mtime=excluded.mtime,size=excluded.size,track=excluded.track")?;
+                for (path,id,mtime,size,value) in &updates {
+                    insert.execute((path,id,mtime,size,value))?;
+                }
+            }
+            tx.commit()
+        })();
     }
     tracks.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()).then(a.id.cmp(&b.id)));
     Ok(tracks)
@@ -95,7 +164,7 @@ pub fn list_local_tracks(directory: String) -> Result<Vec<LocalTrack>, CoreError
 /// Hide the folder first; restore it if the SQLite cleanup fails.
 #[uniffi::export]
 pub fn delete_local_track(directory: String, track_id: String) -> Result<(), CoreError> {
-    if track_id.len() != 32 || !track_id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+    if !valid_track_id(&track_id) {
         return Err(storage_error("Invalid track identity."));
     }
     let root = Path::new(&directory);
@@ -118,6 +187,11 @@ pub fn delete_local_track(directory: String, track_id: String) -> Result<(), Cor
         return Err(error);
     }
     fs::remove_dir_all(&pending).map_err(storage_error)?;
+    // Cache cleanup is best effort; the actual file and playlist transaction
+    // are authoritative and a stale row can never create a visible track.
+    if let Ok(conn) = storage::Cache::at(root.join("cache.sqlite")).open() {
+        let _ = conn.execute("DELETE FROM local_files WHERE parent=?1", [&track_id]);
+    }
     let lyrics = root.join("Lyrics").join(format!("{track_id}.lrc"));
     if let Err(error) = fs::remove_file(lyrics) {
         if error.kind() != std::io::ErrorKind::NotFound { return Err(storage_error(error)); }
@@ -194,6 +268,34 @@ mod tests {
         let restored = load_playback_snapshot(dir).unwrap().unwrap();
         assert_eq!(restored.selected_id,b.id);
         assert_eq!(restored.position_ms,0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn metadata_cache_is_reused_and_invalidated() {
+        let root = std::env::temp_dir().join(format!("sonora-cache-{:016x}",fastrand::u64(..)));
+        fs::create_dir_all(&root).unwrap();
+        let source=root.join("original");
+        fs::write(&source,b"initial bytes").unwrap();
+        let dir=root.to_string_lossy().into_owned();
+        let track=import_local_track(dir.clone(),source.to_string_lossy().into_owned(),"Original.wav".into()).unwrap();
+        assert_eq!(list_local_tracks(dir.clone()).unwrap(),vec![track.clone()]);
+        let cache=storage::Cache::at(root.join("cache.sqlite"));
+        let conn=cache.open().unwrap();
+        let count: i64=conn.query_row("SELECT count(*) FROM local_files WHERE parent=?1",[&track.id],|r|r.get(0)).unwrap();
+        assert_eq!(count,1);
+        let mut fake=track.clone(); fake.title="Cached".into();
+        conn.execute("UPDATE local_files SET track=?1 WHERE parent=?2",(cache_value(&fake),&track.id)).unwrap();
+        assert_eq!(list_local_tracks(dir.clone()).unwrap()[0].title,"Cached");
+        fs::write(&track.path,b"different file length").unwrap();
+        assert_eq!(list_local_tracks(dir.clone()).unwrap()[0].title,"Original");
+        conn.execute("UPDATE local_files SET track='invalid json' WHERE parent=?1",[&track.id]).unwrap();
+        assert_eq!(list_local_tracks(dir.clone()).unwrap()[0].title,"Original");
+        delete_local_track(dir.clone(),track.id.clone()).unwrap();
+        assert!(list_local_tracks(dir).unwrap().is_empty());
+        let count:i64=conn.query_row("SELECT count(*) FROM local_files WHERE parent=?1",[&track.id],|r|r.get(0)).unwrap();
+        assert_eq!(count,0);
+        drop(conn); drop(cache);
         fs::remove_dir_all(root).unwrap();
     }
 }
