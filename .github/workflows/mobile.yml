@@ -28,7 +28,7 @@ jobs:
           log-accepted-android-sdk-licenses: false
       - name: Set up toolchains
         run: |
-          sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;30.0.16248370'
+          sdkmanager 'platforms;android-37.2' 'build-tools;37.0.0' 'ndk;30.0.16248370'
           rustup toolchain install
           rustup target add aarch64-linux-android
       - uses: Swatinem/rust-cache@v2.9.3
