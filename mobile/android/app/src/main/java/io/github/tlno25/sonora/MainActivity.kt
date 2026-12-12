@@ -27,6 +27,9 @@ import com.google.common.util.concurrent.ListenableFuture
 import io.github.tlno25.sonora.core.LocalTrack
 import io.github.tlno25.sonora.core.listFavoriteIds
 import io.github.tlno25.sonora.core.setFavorite
+import io.github.tlno25.sonora.core.deleteLocalTrack
+import io.github.tlno25.sonora.core.renamePlaylist
+import io.github.tlno25.sonora.core.movePlaylistTrack
 import io.github.tlno25.sonora.core.TrackDetails
 import io.github.tlno25.sonora.core.localTrackDetails
 import io.github.tlno25.sonora.core.lookupOnlineLyrics
@@ -101,6 +104,7 @@ class MainActivity : ComponentActivity() {
         var favorites by remember { mutableStateOf<Set<String>>(emptySet()) }
         var browse by remember { mutableStateOf("Songs") }
         var group by remember { mutableStateOf<Pair<String, String>?>(null) }
+        var editingPlaylists by remember { mutableStateOf(false) }
         var playlists by remember { mutableStateOf<List<LocalPlaylist>>(emptyList()) }
         val remote = remember { RemoteLibrary.shared(applicationContext) }
         var showRemote by remember { mutableStateOf(false) }
@@ -109,6 +113,8 @@ class MainActivity : ComponentActivity() {
         var newPlaylist by remember { mutableStateOf(false) }
         var playlistName by remember { mutableStateOf("") }
         var playlistTrack by remember { mutableStateOf<LocalTrack?>(null) }
+        var renamingPlaylist by remember { mutableStateOf<LocalPlaylist?>(null) }
+        var deletingTrack by remember { mutableStateOf<LocalTrack?>(null) }
         var removePlaylist by remember { mutableStateOf<LocalPlaylist?>(null) }
         var current by remember { mutableStateOf(player.currentMediaItem) }
         var playing by remember { mutableStateOf(player.playWhenReady && player.playbackState != Player.STATE_ENDED) }
@@ -285,11 +291,39 @@ class MainActivity : ComponentActivity() {
             }
         }
         fun changePlaylists(action: () -> Unit) {
+            if (editingPlaylists || loading) return
+            editingPlaylists = true
             scope.launch {
                 try {
                     playlists = withContext(Dispatchers.IO) { action(); listPlaylists(filesDir.absolutePath) }
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { failure = e.localizedMessage ?: "Playlist update failed" }
+                finally { editingPlaylists = false }
+            }
+        }
+        fun deleteTrack(track: LocalTrack) {
+            if (loading || editingPlaylists || editingFavorites || (0 until player.mediaItemCount).any { player.getMediaItemAt(it).mediaId == track.id }) {
+                failure = "Remove the song from the playback queue before deleting it."
+                return
+            }
+            loading = true
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) { deleteLocalTrack(filesDir.absolutePath, track.id) }
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { failure = "Could not fully remove the imported file." }
+                finally {
+                    try {
+                        val refreshed = withContext(Dispatchers.IO) {
+                            Triple(listLocalTracks(filesDir.absolutePath), listPlaylists(filesDir.absolutePath), listFavoriteIds(filesDir.absolutePath).toSet())
+                        }
+                        tracks = refreshed.first
+                        playlists = refreshed.second
+                        favorites = refreshed.third
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { failure = "Could not refresh the library." }
+                    finally { loading = false }
+                }
             }
         }
         fun groupKey(track: LocalTrack): Pair<String, String> =
@@ -343,9 +377,15 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                if (selectedPlaylist != null) TextButton(onClick = {
-                    removePlaylist = playlists.firstOrNull { it.id == selectedPlaylist }
-                }) { Text("Delete playlist") }
+                if (selectedPlaylist != null) Row {
+                    TextButton(onClick = {
+                        renamingPlaylist = playlists.firstOrNull { it.id == selectedPlaylist }
+                        playlistName = renamingPlaylist?.name.orEmpty()
+                    }) { Text("Rename") }
+                    TextButton(onClick = {
+                        removePlaylist = playlists.firstOrNull { it.id == selectedPlaylist }
+                    }) { Text("Delete playlist") }
+                }
                 if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 if (!loading && tracks.isEmpty()) Text("Import an audio file to start listening.", modifier = Modifier.padding(vertical = 16.dp))
@@ -360,10 +400,10 @@ class MainActivity : ComponentActivity() {
                         ListItem(
                             headlineContent = { Text(track.title) },
                             supportingContent = { Text(listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · ")) },
-                            modifier = Modifier.clickable { playTrack(visibleTracks, track) },
+                            modifier = Modifier.clickable(enabled = !loading) { playTrack(visibleTracks, track) },
                             trailingContent = {
                                 Box {
-                                    TextButton(onClick = { trackMenu = track.id }) { Text("More") }
+                                    TextButton(enabled = !loading, onClick = { trackMenu = track.id }) { Text("More") }
                                     DropdownMenu(expanded = trackMenu == track.id, onDismissRequest = { trackMenu = null }) {
                                         DropdownMenuItem(text = { Text(if (track.id in favorites) "Remove favorite" else "Favorite") },
                                             onClick = { trackMenu = null; toggleFavorite(track) })
@@ -373,6 +413,13 @@ class MainActivity : ComponentActivity() {
                                         DropdownMenuItem(text = { Text("Add to queue") }, enabled = canEnqueue,
                                             onClick = { trackMenu = null; enqueue(track, false) })
                                         if (selectedPlaylist != null) {
+                                            for ((label, direction) in listOf("Move up" to -1, "Move down" to 1)) {
+                                                DropdownMenuItem(text = { Text(label) }, enabled = filter.isBlank(), onClick = {
+                                                    trackMenu = null
+                                                    val id = selectedPlaylist ?: return@DropdownMenuItem
+                                                    changePlaylists { movePlaylistTrack(filesDir.absolutePath, id, track.id, direction) }
+                                                })
+                                            }
                                             DropdownMenuItem(text = { Text("Remove from playlist") }, onClick = {
                                                 trackMenu = null
                                                 val id = selectedPlaylist ?: return@DropdownMenuItem
@@ -383,6 +430,8 @@ class MainActivity : ComponentActivity() {
                                                 trackMenu = null; playlistTrack = track
                                             })
                                         }
+                                        DropdownMenuItem(text = { Text("Delete imported copy", color = MaterialTheme.colorScheme.error) },
+                                            onClick = { trackMenu = null; deletingTrack = track })
                                     }
                                 }
                             },
@@ -469,6 +518,12 @@ class MainActivity : ComponentActivity() {
                 if (!player.shuffleModeEnabled && from > player.currentMediaItemIndex && to > player.currentMediaItemIndex
                     && from < player.mediaItemCount && to < player.mediaItemCount) player.moveMediaItem(from, to)
             },
+            onStopAndClear = {
+                player.stop()
+                player.clearMediaItems()
+                expanded = false
+                showQueue = false
+            },
             onClearUpcoming = {
                 val order = player.queueIndices()
                 val selected = order.indexOf(player.currentMediaItemIndex)
@@ -487,6 +542,23 @@ class MainActivity : ComponentActivity() {
                 }
                 RemotePlaybackRegistry.clear()
             })
+        deletingTrack?.let { track ->
+            AlertDialog(onDismissRequest = { deletingTrack = null },
+                title = { Text("Delete imported copy?") },
+                text = { Text("Remove " + track.title + " from the library, favorites and playlists? Your original file will not be deleted. Remove it from the playback queue first.") },
+                confirmButton = { TextButton(onClick = { deletingTrack = null; deleteTrack(track) }) { Text("Delete") } },
+                dismissButton = { TextButton(onClick = { deletingTrack = null }) { Text("Cancel") } })
+        }
+        renamingPlaylist?.let { playlist ->
+            AlertDialog(onDismissRequest = { renamingPlaylist = null }, title = { Text("Rename playlist") },
+                text = { OutlinedTextField(playlistName, { playlistName = it }, singleLine = true, label = { Text("Name") }) },
+                confirmButton = { TextButton(enabled = playlistName.isNotBlank() && playlistName.trim().length <= 120, onClick = {
+                    val name = playlistName
+                    renamingPlaylist = null
+                    changePlaylists { renamePlaylist(filesDir.absolutePath, playlist.id, name) }
+                }) { Text("Save") } },
+                dismissButton = { TextButton(onClick = { renamingPlaylist = null }) { Text("Cancel") } })
+        }
         if (newPlaylist) AlertDialog(
             onDismissRequest = { newPlaylist = false },
             title = { Text("New playlist") },

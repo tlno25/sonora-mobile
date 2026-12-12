@@ -91,6 +91,40 @@ pub fn list_local_tracks(directory: String) -> Result<Vec<LocalTrack>, CoreError
     Ok(tracks)
 }
 
+/// Remove only the application's imported copy, never the original document.
+/// Hide the folder first; restore it if the SQLite cleanup fails.
+#[uniffi::export]
+pub fn delete_local_track(directory: String, track_id: String) -> Result<(), CoreError> {
+    if track_id.len() != 32 || !track_id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+        return Err(storage_error("Invalid track identity."));
+    }
+    let root = Path::new(&directory);
+    let track = root.join("Music").join(&track_id);
+    if !fs::symlink_metadata(&track).is_ok_and(|m| m.file_type().is_dir()) {
+        return Err(storage_error("Track is not in the local library."));
+    }
+    let pending = root.join("Music").join(format!(".delete-{track_id}-{:016x}", fastrand::u64(..)));
+    fs::rename(&track, &pending).map_err(storage_error)?;
+    let result = (|| {
+        let db = storage::Database::at(root.join("state.sqlite"));
+        let mut conn = db.open().map_err(storage_error)?;
+        let tx = conn.transaction().map_err(storage_error)?;
+        tx.execute("DELETE FROM playlist_tracks WHERE track_id=?1", [&track_id]).map_err(storage_error)?;
+        tx.execute("DELETE FROM favorites WHERE track_id=?1", [&track_id]).map_err(storage_error)?;
+        tx.commit().map_err(storage_error)
+    })();
+    if let Err(error) = result {
+        fs::rename(&pending, &track).map_err(storage_error)?;
+        return Err(error);
+    }
+    fs::remove_dir_all(&pending).map_err(storage_error)?;
+    let lyrics = root.join("Lyrics").join(format!("{track_id}.lrc"));
+    if let Err(error) = fs::remove_file(lyrics) {
+        if error.kind() != std::io::ErrorKind::NotFound { return Err(storage_error(error)); }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,6 +146,54 @@ mod tests {
         assert!(import_local_track(path.clone(), root.join("missing").to_string_lossy().into_owned(), "bad.wav".into()).is_err());
         assert_eq!(list_local_tracks(path).unwrap().len(), 2);
         assert_eq!(fs::read_dir(root.join("Music")).unwrap().count(), 2);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn valid_audio_and_library_edits_preserve_original() {
+        use crate::{favorites::{list_favorite_ids,set_favorite}, playlists::{create_playlist,add_playlist_track,list_playlists,move_playlist_track,rename_playlist}, playback_state::{PlaybackSnapshot,save_playback_snapshot,load_playback_snapshot}};
+        let root = std::env::temp_dir().join(format!("sonora-library-edits-{:016x}", fastrand::u64(..)));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("fixture.wav");
+        let samples = vec![0_u8; 16_000];
+        let mut wave = Vec::new();
+        wave.extend(b"RIFF");
+        wave.extend((36_u32 + samples.len() as u32).to_le_bytes());
+        wave.extend(b"WAVEfmt ");
+        wave.extend(16_u32.to_le_bytes());
+        wave.extend(1_u16.to_le_bytes());
+        wave.extend(1_u16.to_le_bytes());
+        wave.extend(8000_u32.to_le_bytes());
+        wave.extend(16000_u32.to_le_bytes());
+        wave.extend(2_u16.to_le_bytes());
+        wave.extend(16_u16.to_le_bytes());
+        wave.extend(b"data");
+        wave.extend((samples.len() as u32).to_le_bytes());
+        wave.extend(samples);
+        fs::write(&source, &wave).unwrap();
+        let dir = root.to_string_lossy().into_owned();
+        let a = import_local_track(dir.clone(), source.to_string_lossy().into_owned(), "A.wav".into()).unwrap();
+        let b = import_local_track(dir.clone(), source.to_string_lossy().into_owned(), "B.wav".into()).unwrap();
+        assert_eq!(a.duration_ms, 1000);
+        let playlist = create_playlist(dir.clone(),"Old".into()).unwrap();
+        for track in [&a,&b] { add_playlist_track(dir.clone(),playlist.id.clone(),track.id.clone()).unwrap(); }
+        rename_playlist(dir.clone(),playlist.id.clone(),"New".into()).unwrap();
+        move_playlist_track(dir.clone(),playlist.id.clone(),b.id.clone(),-1).unwrap();
+        let edited = list_playlists(dir.clone()).unwrap().remove(0);
+        assert_eq!(edited.name,"New");
+        assert_eq!(edited.track_ids,vec![b.id.clone(),a.id.clone()]);
+        set_favorite(dir.clone(),a.id.clone(),true).unwrap();
+        save_playback_snapshot(dir.clone(),Some(PlaybackSnapshot { track_ids:vec![a.id.clone(),b.id.clone()], shuffle_order:vec![], selected_id:a.id.clone(),position_ms:400,shuffle:false,repeat_mode:0 })).unwrap();
+        assert!(delete_local_track(dir.clone(),"../fixture.wav".into()).is_err());
+        delete_local_track(dir.clone(),a.id.clone()).unwrap();
+        assert!(!Path::new(&a.path).exists());
+        assert_eq!(fs::read(&source).unwrap(),wave);
+        assert_eq!(list_local_tracks(dir.clone()).unwrap(),vec![b.clone()]);
+        assert_eq!(list_playlists(dir.clone()).unwrap()[0].track_ids,vec![b.id.clone()]);
+        assert!(list_favorite_ids(dir.clone()).unwrap().is_empty());
+        let restored = load_playback_snapshot(dir).unwrap().unwrap();
+        assert_eq!(restored.selected_id,b.id);
+        assert_eq!(restored.position_ms,0);
         fs::remove_dir_all(root).unwrap();
     }
 }

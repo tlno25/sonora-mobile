@@ -75,12 +75,15 @@ final class Library: NSObject, ObservableObject {
     private var controlObservation: NSKeyValueObservation?
     private var ended = false
     private var directory: URL?
+    private var loadingLibrary = false
     @Published private(set) var queue: [PlaybackEntry] = []
     @Published private(set) var index: Int?
     private let snapshotWriter = DispatchQueue(label: "sonora.playback.snapshot", qos: .utility)
     private var lastSnapshot: PlaybackSnapshot?
     private var hasSubmittedSnapshot = false
     private var pendingPosition: Double?
+    private var restoringSeek = false
+    private var seekGeneration = 0
     private var periodicCheckpoint: Any?
     private var commandTargets: [(MPRemoteCommand, Any)] = []
     private var observers: [NSObjectProtocol] = []
@@ -210,6 +213,30 @@ final class Library: NSObject, ObservableObject {
                 return Set(try listFavoriteIds(directory: directory.path))
             }.value
         } catch { failure = "Could not update favorites." }
+    }
+
+    func deleteTrack(_ track: LocalTrack) async {
+        guard let directory, !loading, !editingPlaylists, !editingFavorites else { return }
+        guard !queue.contains(where: { $0.id == track.id }) else {
+            failure = "Remove the song from the playback queue before deleting it."
+            return
+        }
+        loading = true
+        defer { loading = false }
+        do {
+            try await Task.detached {
+                try deleteLocalTrack(directory: directory.path, trackId: track.id)
+            }.value
+        } catch { failure = "Could not fully remove the imported file." }
+        do {
+            let rows = try await Task.detached {
+                (try listLocalTracks(directory: directory.path), try listPlaylists(directory: directory.path),
+                    try listFavoriteIds(directory: directory.path))
+            }.value
+            tracks = rows.0
+            playlists = rows.1
+            favorites = Set(rows.2)
+        } catch { failure = "Could not refresh the library." }
     }
 
     func songs(in playlist: LocalPlaylist) -> [LocalTrack] {
@@ -403,14 +430,19 @@ final class Library: NSObject, ObservableObject {
         } catch { failure = error.localizedDescription }
     }
 
-    func load() async {
-        guard directory == nil else { return }
+    func load(directoryOverride: URL? = nil) async {
+        guard directory == nil, !loadingLibrary else { return }
+        loadingLibrary = true
         loading = true
-        defer { loading = false }
+        defer { loading = false; loadingLibrary = false }
         do {
-            let folder = try FileManager.default.url(for: .applicationSupportDirectory,
-                in: .userDomainMask, appropriateFor: nil, create: true)
-                .appendingPathComponent("Sonora", isDirectory: true)
+            let folder: URL
+            if let directoryOverride { folder = directoryOverride }
+            else {
+                folder = try FileManager.default.url(for: .applicationSupportDirectory,
+                    in: .userDomainMask, appropriateFor: nil, create: true)
+                    .appendingPathComponent("Sonora", isDirectory: true)
+            }
             let rows = try await Task.detached {
                 _ = try initializeLibrary(directory: folder.path)
                 return (try listLocalTracks(directory: folder.path), try listPlaylists(directory: folder.path), try? loadPlaybackSnapshot(directory: folder.path), try listFavoriteIds(directory: folder.path))
@@ -462,6 +494,10 @@ final class Library: NSObject, ObservableObject {
 
     func disconnectRemote() {
         guard current?.remote == true else { return }
+        stopAndClearQueue()
+    }
+
+    func stopAndClearQueue() {
         player.pause()
         itemObservation = nil
         player.replaceCurrentItem(with: nil)
@@ -470,6 +506,8 @@ final class Library: NSObject, ObservableObject {
         index = nil
         current = nil
         pendingPosition = nil
+        restoringSeek = false
+        seekGeneration &+= 1
         refreshDetails()
         duration = 0
         position = 0
@@ -500,6 +538,8 @@ final class Library: NSObject, ObservableObject {
             refreshDetails()
             duration = track.duration
             let initial = start.isFinite ? max(0, min(start, track.duration > 0 ? max(0, track.duration - 0.01) : start)) : 0
+            restoringSeek = false
+            seekGeneration &+= 1
             pendingPosition = initial > 0 ? initial : nil
             position = initial
             ended = false
@@ -532,13 +572,16 @@ final class Library: NSObject, ObservableObject {
         } else if item.status == .readyToPlay {
             let seconds = item.duration.seconds
             if seconds.isFinite && seconds > 0 { duration = seconds }
-            if let target = pendingPosition {
+            if let target = pendingPosition, !restoringSeek {
+                restoringSeek = true
+                let generation = seekGeneration
                 let time = min(target, duration > 0 ? max(0, duration - 0.01) : target)
                 player.seek(to: CMTime(seconds: time, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] success in
                     Task { @MainActor in
                         guard let self, let item = self.player.currentItem, ObjectIdentifier(item) == id,
-                              self.pendingPosition == target else { return }
+                              self.pendingPosition == target, self.seekGeneration == generation else { return }
                         self.pendingPosition = nil
+                        self.restoringSeek = false
                         self.position = success ? time : self.currentTime
                         if self.playing { self.player.play() }
                         self.updateNowPlaying()
@@ -579,11 +622,15 @@ final class Library: NSObject, ObservableObject {
         let target = min(max(position, 0), duration)
         ended = false
         pendingPosition = nil
+        restoringSeek = false
+        seekGeneration &+= 1
+        let generation = seekGeneration
         guard let item = player.currentItem else { return }
         let id = ObjectIdentifier(item)
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600)) { [weak self] _ in
             Task { @MainActor in
-                guard let self, let item = self.player.currentItem, ObjectIdentifier(item) == id else { return }
+                guard let self, let item = self.player.currentItem, ObjectIdentifier(item) == id,
+                      self.seekGeneration == generation else { return }
                 if self.playing { self.player.play() }
                 self.updateNowPlaying()
                 self.persistSnapshot()
@@ -658,6 +705,8 @@ struct LibraryView: View {
     @State private var playlistName = ""
     @State private var selectedPlaylist: String?
     @State private var deletingPlaylist: LocalPlaylist?
+    @State private var renamingPlaylist: LocalPlaylist?
+    @State private var deletingTrack: LocalTrack?
     @State private var seeking = false
     private let tick = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
 
@@ -702,7 +751,10 @@ struct LibraryView: View {
                         Button { browse = "Songs"; selectedGroup = nil; selectedPlaylist = playlist.id } label: {
                             Label(playlist.name, systemImage: selectedPlaylist == playlist.id ? "checkmark.circle.fill" : "music.note.list")
                         }
-                        .swipeActions { Button("Delete", role: .destructive) { deletingPlaylist = playlist } }
+                         .swipeActions {
+                            Button("Delete", role: .destructive) { deletingPlaylist = playlist }
+                            Button("Rename") { playlistName = playlist.name; renamingPlaylist = playlist }.tint(Color.accentColor)
+                        }
                     }
                     Button("New playlist", systemImage: "plus") { playlistName = ""; newPlaylist = true }
                 }
@@ -734,7 +786,9 @@ struct LibraryView: View {
                             }
                         }
                     }
+                    .disabled(library.loading)
                     .contextMenu {
+                        Button("Delete imported copy", role: .destructive) { deletingTrack = track }
                         Button(library.favorites.contains(track.id) ? "Remove favorite" : "Favorite", systemImage: "heart") {
                             Task { await library.toggleFavorite(track) }
                         }
@@ -745,6 +799,12 @@ struct LibraryView: View {
                             library.enqueue(track, next: false)
                         }.disabled(!library.canEnqueue(track))
                         if let selectedPlaylist {
+                            Button("Move up", systemImage: "arrow.up") {
+                                Task { await library.editPlaylists { try movePlaylistTrack(directory: $0, playlistId: selectedPlaylist, trackId: track.id, direction: -1) } }
+                            }.disabled(!query.isEmpty)
+                            Button("Move down", systemImage: "arrow.down") {
+                                Task { await library.editPlaylists { try movePlaylistTrack(directory: $0, playlistId: selectedPlaylist, trackId: track.id, direction: 1) } }
+                            }.disabled(!query.isEmpty)
                             Button("Remove from playlist", role: .destructive) {
                                 Task { await library.editPlaylists { try removePlaylistTrack(directory: $0, playlistId: selectedPlaylist, trackId: track.id) } }
                             }
@@ -768,6 +828,20 @@ struct LibraryView: View {
                     Task { await library.editPlaylists { _ = try createPlaylist(directory: $0, name: name) } }
                 }.disabled(playlistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Button("Cancel", role: .cancel) {}
+            }
+            .alert("Rename playlist", isPresented: Binding(get: { renamingPlaylist != nil }, set: { if !$0 { renamingPlaylist = nil } })) {
+                TextField("Name", text: $playlistName)
+                Button("Save") {
+                    guard let playlist = renamingPlaylist else { return }
+                    let name = playlistName
+                    Task { await library.editPlaylists { try renamePlaylist(directory: $0, playlistId: playlist.id, name: name) } }
+                }.disabled(playlistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Cancel", role: .cancel) {}
+            }
+            .confirmationDialog("Delete imported copy?", isPresented: Binding(get: { deletingTrack != nil }, set: { if !$0 { deletingTrack = nil } }), titleVisibility: .visible, presenting: deletingTrack) { track in
+                Button("Delete", role: .destructive) { Task { await library.deleteTrack(track) } }
+            } message: { track in
+                Text("Remove \(track.title) from the library, favorites and playlists? Your original file will not be deleted. Remove it from the playback queue first.")
             }
             .confirmationDialog("Delete playlist?", isPresented: Binding(get: { deletingPlaylist != nil }, set: { if !$0 { deletingPlaylist = nil } }), titleVisibility: .visible, presenting: deletingPlaylist) { playlist in
                 Button("Delete", role: .destructive) {

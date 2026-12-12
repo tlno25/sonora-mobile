@@ -14,7 +14,8 @@ internal data class QueueRow(val index: Int, val item: MediaItem)
 @Composable
 internal fun QueueDialog(rows: List<QueueRow>, selected: Int, shuffle: Boolean,
     onClose: () -> Unit, onPlay: (Int) -> Unit, onRemove: (Int) -> Unit,
-    onMove: (Int, Int) -> Unit, onClearUpcoming: () -> Unit) {
+    onMove: (Int, Int) -> Unit, onClearUpcoming: () -> Unit, onStopAndClear: () -> Unit) {
+    var confirmClear by remember { mutableStateOf(false) }
     val active = rows.indexOfFirst { it.index == selected }
     AlertDialog(
         onDismissRequest = onClose,
@@ -53,7 +54,17 @@ internal fun QueueDialog(rows: List<QueueRow>, selected: Int, shuffle: Boolean,
         },
         confirmButton = { TextButton(onClick = onClose) { Text("Done") } },
         dismissButton = {
-            TextButton(enabled = active >= 0 && active < rows.lastIndex, onClick = onClearUpcoming) { Text("Clear upcoming") }
+            Column {
+                TextButton(enabled = active >= 0 && active < rows.lastIndex, onClick = onClearUpcoming) { Text("Clear upcoming") }
+                TextButton(enabled = rows.isNotEmpty(), onClick = { confirmClear = true }) { Text("Stop and clear") }
+            }
         }
+    )
+    if (confirmClear) AlertDialog(
+        onDismissRequest = { confirmClear = false },
+        title = { Text("Stop playback and clear queue?") },
+        text = { Text("Songs will remain in your library.") },
+        confirmButton = { TextButton(onClick = { confirmClear = false; onStopAndClear() }) { Text("Clear") } },
+        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } }
     )
 }

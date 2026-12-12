@@ -3,6 +3,7 @@ import SwiftUI
 struct PlayingQueueView: View {
     @ObservedObject var library: Library
     @Environment(\.dismiss) private var dismiss
+    @State private var confirmClear = false
 
     var body: some View {
         NavigationStack {
@@ -44,6 +45,15 @@ struct PlayingQueueView: View {
                     }
                 }
             }
+            .safeAreaInset(edge: .bottom) {
+                Button("Stop and clear queue", role: .destructive) { confirmClear = true }
+                    .disabled(library.queue.isEmpty).padding().frame(maxWidth: .infinity)
+                    .background(.bar)
+            }
+            .confirmationDialog("Stop playback and clear queue?", isPresented: $confirmClear, titleVisibility: .visible) {
+                Button("Clear", role: .destructive) { library.stopAndClearQueue(); dismiss() }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text("Songs will remain in your library.") }
             .navigationTitle("Playing queue")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

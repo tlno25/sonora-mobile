@@ -24,6 +24,16 @@ android)
   mkdir -p android/app/src/main/jniLibs/arm64-v8a
   cp "$core/target/aarch64-linux-android/release/libsonora_mobile_core.so" android/app/src/main/jniLibs/arm64-v8a/
   ;;
+android-emulator)
+  ndk="${ANDROID_HOME:?}/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin"
+  export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$ndk/x86_64-linux-android26-clang"
+  export CC_x86_64_linux_android="$CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER"
+  export AR_x86_64_linux_android="$ndk/llvm-ar"
+  export CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS='-C link-arg=-Wl,-z,max-page-size=16384'
+  cargo build --locked --manifest-path "$core/Cargo.toml" --lib --target x86_64-linux-android --release
+  mkdir -p android/app/src/main/jniLibs/x86_64
+  cp "$core/target/x86_64-linux-android/release/libsonora_mobile_core.so" android/app/src/main/jniLibs/x86_64/
+  ;;
 ios)
   export IPHONEOS_DEPLOYMENT_TARGET=17.0
   cargo build --locked --manifest-path "$core/Cargo.toml" --lib
@@ -44,5 +54,5 @@ ios)
     -library "$core/target/aarch64-apple-ios-sim/release/libsonora_mobile_core.a" -headers "$out/Headers" \
     -output "$out/SonoraCore.xcframework"
   ;;
-*) echo 'Usage: build-core.sh android|ios' >&2; exit 2;;
+*) echo 'Usage: build-core.sh android|android-emulator|ios' >&2; exit 2;;
 esac

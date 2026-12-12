@@ -46,6 +46,45 @@ pub fn create_playlist(directory: String, name: String) -> Result<LocalPlaylist,
 }
 
 #[uniffi::export]
+pub fn rename_playlist(directory: String, playlist_id: String, name: String) -> Result<(), CoreError> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 120 {
+        return Err(error("Enter a playlist name of 1–120 characters."));
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    let db = storage::Database::at(PathBuf::from(directory).join("state.sqlite"));
+    let conn = db.open().map_err(error)?;
+    let changed = conn.execute("UPDATE playlists SET name=?1, modified_at=?2 WHERE id=?3", (name, now, &playlist_id)).map_err(error)?;
+    if changed == 0 { return Err(error("Playlist does not exist.")); }
+    Ok(())
+}
+
+#[uniffi::export]
+pub fn move_playlist_track(directory: String, playlist_id: String, track_id: String, direction: i32) -> Result<(), CoreError> {
+    if !matches!(direction, -1 | 1) { return Err(error("Invalid move direction.")); }
+    let db = storage::Database::at(PathBuf::from(directory).join("state.sqlite"));
+    let mut conn = db.open().map_err(error)?;
+    let tx = conn.transaction().map_err(error)?;
+    let mut ids: Vec<String> = {
+        let mut stmt = tx.prepare("SELECT track_id FROM playlist_tracks WHERE playlist_id=?1 ORDER BY position, track_id").map_err(error)?;
+        let rows = stmt.query_map([&playlist_id], |row| row.get::<_, String>(0)).map_err(error)?;
+        rows.collect::<Result<Vec<_>,_>>().map_err(error)?
+    };
+    let index = ids.iter().position(|id| id == &track_id).ok_or_else(|| error("Track is not in the playlist."))?;
+    let Some(target) = index.checked_add_signed(direction as isize).filter(|target| *target < ids.len()) else { return Ok(()); };
+    ids.swap(index, target);
+    {
+        let mut stmt = tx.prepare("UPDATE playlist_tracks SET position=?1 WHERE playlist_id=?2 AND track_id=?3").map_err(error)?;
+        for (position, id) in ids.iter().enumerate() {
+            stmt.execute((position as i64, &playlist_id, id)).map_err(error)?;
+        }
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    tx.execute("UPDATE playlists SET modified_at=?1 WHERE id=?2", (now, &playlist_id)).map_err(error)?;
+    tx.commit().map_err(error)
+}
+
+#[uniffi::export]
 pub fn add_playlist_track(directory: String, playlist_id: String, track_id: String) -> Result<(), CoreError> {
     let root = PathBuf::from(&directory).join("Music");
     if track_id.len() != 32 || !track_id.bytes().all(|b| b.is_ascii_hexdigit()) || !root.join(&track_id).is_dir() {

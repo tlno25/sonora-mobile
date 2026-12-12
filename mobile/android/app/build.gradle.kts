@@ -15,7 +15,8 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
-        ndk { abiFilters += "arm64-v8a" }
+        testInstrumentationRunner = "io.github.tlno25.sonora.PlaybackSmokeInstrumentation"
+        ndk { abiFilters += if (providers.gradleProperty("sonoraEmulator").orNull == "true") "x86_64" else "arm64-v8a" }
     }
     buildFeatures { compose = true }
     compileOptions {
