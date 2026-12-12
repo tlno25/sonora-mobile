@@ -10,6 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -24,8 +25,11 @@ import androidx.media3.session.SessionToken
 import androidx.core.content.ContextCompat
 import com.google.common.util.concurrent.ListenableFuture
 import io.github.tlno25.sonora.core.LocalTrack
+import io.github.tlno25.sonora.core.listFavoriteIds
+import io.github.tlno25.sonora.core.setFavorite
 import io.github.tlno25.sonora.core.TrackDetails
 import io.github.tlno25.sonora.core.localTrackDetails
+import io.github.tlno25.sonora.core.lookupOnlineLyrics
 import io.github.tlno25.sonora.core.saveLocalLyrics
 import io.github.tlno25.sonora.core.LocalPlaylist
 import io.github.tlno25.sonora.core.listPlaylists
@@ -60,7 +64,7 @@ class MainActivity : ComponentActivity() {
             } catch (e: Exception) { connectionError = e.localizedMessage ?: "Playback service unavailable" }
         }, ContextCompat.getMainExecutor(this))
         setContent {
-            MaterialTheme {
+            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
                 if (connected) Library()
                 else Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
                     connectionError?.let { Text(it) } ?: CircularProgressIndicator()
@@ -93,6 +97,10 @@ class MainActivity : ComponentActivity() {
     private fun Library() {
         val scope = rememberCoroutineScope()
         var tracks by remember { mutableStateOf<List<LocalTrack>>(emptyList()) }
+        var editingFavorites by remember { mutableStateOf(false) }
+        var favorites by remember { mutableStateOf<Set<String>>(emptySet()) }
+        var browse by remember { mutableStateOf("Songs") }
+        var group by remember { mutableStateOf<Pair<String, String>?>(null) }
         var playlists by remember { mutableStateOf<List<LocalPlaylist>>(emptyList()) }
         val remote = remember { RemoteLibrary.shared(applicationContext) }
         var showRemote by remember { mutableStateOf(false) }
@@ -142,6 +150,9 @@ class MainActivity : ComponentActivity() {
         var details by remember { mutableStateOf<TrackDetails?>(null) }
         var artwork by remember { mutableStateOf<Bitmap?>(null) }
         var detailRevision by remember { mutableIntStateOf(0) }
+        var onlineBusy by remember { mutableStateOf(false) }
+        var onlineDetails by remember(current?.mediaId) { mutableStateOf<TrackDetails?>(null) }
+        var onlineStatus by remember(current?.mediaId) { mutableStateOf<String?>(null) }
         var lyricTarget by remember { mutableStateOf<String?>(null) }
 
         LaunchedEffect(current?.mediaId, detailRevision) {
@@ -182,6 +193,8 @@ class MainActivity : ComponentActivity() {
                             saveLocalLyrics(filesDir.absolutePath, id, temp.absolutePath)
                         } finally { temp.delete() }
                     }
+                    onlineDetails = null
+                    onlineStatus = null
                     detailRevision++
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { failure = e.localizedMessage ?: "Lyrics import failed" }
@@ -203,6 +216,7 @@ class MainActivity : ComponentActivity() {
                     listLocalTracks(filesDir.absolutePath)
                 }
                 playlists = withContext(Dispatchers.IO) { listPlaylists(filesDir.absolutePath) }
+                favorites = withContext(Dispatchers.IO) { listFavoriteIds(filesDir.absolutePath).toSet() }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { failure = e.localizedMessage ?: "Cannot open the library" }
             finally { loading = false }
@@ -233,17 +247,41 @@ class MainActivity : ComponentActivity() {
                 delay(250)
             }
         }
-        val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null && !loading) scope.launch {
+        val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            if (uris.isNotEmpty() && !loading) scope.launch {
                 loading = true
                 failure = null
+                var failures = 0
+                var first: LocalTrack? = null
                 try {
-                    val track = importAudio(uri)
+                    for (uri in uris.distinct()) {
+                        try {
+                            val track = importAudio(uri)
+                            if (first == null) first = track
+                        } catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { failures++ }
+                    }
                     tracks = withContext(Dispatchers.IO) { listLocalTracks(filesDir.absolutePath) }
-                    playTrack(tracks, track)
+                    if (player.mediaItemCount == 0) first?.let { playTrack(tracks, it) }
+                    if (failures > 0) failure = "$failures file(s) could not be imported."
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { failure = e.localizedMessage ?: "Import failed" }
                 finally { loading = false }
+            }
+        }
+        fun toggleFavorite(track: LocalTrack) {
+            if (editingFavorites) return
+            editingFavorites = true
+            val desired = track.id !in favorites
+            scope.launch {
+                try {
+                    favorites = withContext(Dispatchers.IO) {
+                        setFavorite(filesDir.absolutePath, track.id, desired)
+                        listFavoriteIds(filesDir.absolutePath).toSet()
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { failure = "Could not update favorites" }
+                finally { editingFavorites = false }
             }
         }
         fun changePlaylists(action: () -> Unit) {
@@ -254,11 +292,26 @@ class MainActivity : ComponentActivity() {
                 catch (e: Exception) { failure = e.localizedMessage ?: "Playlist update failed" }
             }
         }
-        val visibleTracks = remember(tracks, playlists, selectedPlaylist, filter) {
+        fun groupKey(track: LocalTrack): Pair<String, String> =
+            if (browse == "Albums") (track.album.ifBlank { "Unknown album" } to track.albumArtist.ifBlank { "Unknown artist" })
+            else (track.artist.ifBlank { "Unknown artist" } to "")
+        val visibleTracks = remember(tracks, playlists, selectedPlaylist, filter, browse, group, favorites) {
             val selected = playlists.firstOrNull { it.id == selectedPlaylist }
-            val ordered = if (selected == null) tracks else selected.trackIds.mapNotNull { id -> tracks.firstOrNull { it.id == id } }
-            ordered.filter { track -> filter.isBlank() || listOf(track.title, track.artist, track.album).any { it.contains(filter.trim(), ignoreCase = true) } }
+            val byId = tracks.associateBy { it.id }
+            val ordered = if (selected == null) tracks else selected.trackIds.mapNotNull { byId[it] }
+            val filtered = ordered.filter { track ->
+                (browse != "Favorites" || track.id in favorites) &&
+                (group == null || groupKey(track) == group) &&
+                (filter.isBlank() || listOf(track.title, track.artist, track.album, track.albumArtist).any { it.contains(filter.trim(), ignoreCase = true) })
+            }
+            if (browse == "Albums" && group != null) filtered.sortedWith(
+                compareBy<LocalTrack> { it.discNumber }.thenBy { it.trackNumber.takeIf { n -> n > 0u } ?: UInt.MAX_VALUE }.thenBy { it.title.lowercase() }
+            ) else filtered
         }
+        val groups = remember(visibleTracks, browse) {
+            visibleTracks.groupBy { groupKey(it) }.entries.sortedBy { it.key.first.lowercase() }
+        }
+        val showingGroups = selectedPlaylist == null && group == null && (browse == "Albums" || browse == "Artists")
         Scaffold { insets ->
             Column(Modifier.padding(insets).fillMaxSize().padding(horizontal = 20.dp)) {
                 Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -270,13 +323,23 @@ class MainActivity : ComponentActivity() {
                 }
                 OutlinedTextField(filter, { filter = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Search music") })
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = { selectedPlaylist = null }) { Text("All songs") }
+                    TextButton(onClick = { selectedPlaylist = null; browse = "Songs"; group = null }) { Text("All songs") }
                     TextButton(onClick = { playlistName = ""; newPlaylist = true }) { Text("New playlist") }
+                }
+                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(listOf("Songs", "Albums", "Artists", "Favorites")) { mode ->
+                        FilterChip(selected = selectedPlaylist == null && browse == mode, onClick = {
+                            selectedPlaylist = null; browse = mode; group = null
+                        }, label = { Text(mode) })
+                    }
+                }
+                group?.let { selected ->
+                    TextButton(onClick = { group = null }) { Text("Back · " + selected.first) }
                 }
                 if (playlists.isNotEmpty()) {
                     androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(playlists, key = { it.id }) { playlist ->
-                            FilterChip(selected = selectedPlaylist == playlist.id, onClick = { selectedPlaylist = playlist.id }, label = { Text(playlist.name) })
+                            FilterChip(selected = selectedPlaylist == playlist.id, onClick = { selectedPlaylist = playlist.id; browse = "Songs"; group = null }, label = { Text(playlist.name) })
                         }
                     }
                 }
@@ -287,7 +350,13 @@ class MainActivity : ComponentActivity() {
                 failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 if (!loading && tracks.isEmpty()) Text("Import an audio file to start listening.", modifier = Modifier.padding(vertical = 16.dp))
                 LazyColumn(Modifier.weight(1f)) {
-                    items(visibleTracks, key = { it.id }) { track ->
+                    if (showingGroups) {
+                        items(groups) { entry ->
+                            ListItem(headlineContent = { Text(entry.key.first) },
+                                supportingContent = { Text(listOf(entry.key.second, "${entry.value.size} songs").filter { it.isNotBlank() }.joinToString(" · ")) },
+                                modifier = Modifier.clickable { group = entry.key })
+                        }
+                    } else items(visibleTracks, key = { it.id }) { track ->
                         ListItem(
                             headlineContent = { Text(track.title) },
                             supportingContent = { Text(listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · ")) },
@@ -296,6 +365,8 @@ class MainActivity : ComponentActivity() {
                                 Box {
                                     TextButton(onClick = { trackMenu = track.id }) { Text("More") }
                                     DropdownMenu(expanded = trackMenu == track.id, onDismissRequest = { trackMenu = null }) {
+                                        DropdownMenuItem(text = { Text(if (track.id in favorites) "Remove favorite" else "Favorite") },
+                                            onClick = { trackMenu = null; toggleFavorite(track) })
                                         val canEnqueue = !shuffle && current?.mediaId?.startsWith("remote:") != true && current?.mediaId != track.id
                                         DropdownMenuItem(text = { Text("Play next") }, enabled = canEnqueue,
                                             onClick = { trackMenu = null; enqueue(track, true) })
@@ -315,7 +386,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             },
-                            leadingContent = { if (current?.mediaId == track.id) Text("♪") }
+                            leadingContent = { if (current?.mediaId == track.id) Text("♪") else if (track.id in favorites) Text("♥") }
                         )
                     }
                 }
@@ -347,7 +418,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (expanded && !showQueue) current?.let { item ->
-            NowPlayingDialog(item, artwork, details, position, duration, playing, shuffle, repeat, hasNext,
+            NowPlayingDialog(item, artwork, onlineDetails ?: details, position, duration, playing, shuffle, repeat, hasNext,
                 onClose = { expanded = false }, onPlayPause = { togglePlayback() },
                 onPrevious = { player.seekToPrevious() }, onNext = { player.seekToNextMediaItem() },
                 onSeek = { player.seekTo(it.coerceIn(0, duration)) },
@@ -358,7 +429,30 @@ class MainActivity : ComponentActivity() {
                     else -> Player.REPEAT_MODE_OFF
                 } },
                 onImportLyrics = { lyricTarget = item.mediaId; openLyrics.launch(arrayOf("text/*", "application/octet-stream")) },
-                onShowQueue = { showQueue = true })
+                onShowQueue = { showQueue = true },
+                onlineBusy = onlineBusy, onlineStatus = onlineStatus,
+                onLookupLyrics = {
+                    if (!onlineBusy) {
+                        val id = item.mediaId
+                        val title = item.mediaMetadata.title?.toString().orEmpty()
+                        val artist = item.mediaMetadata.artist?.toString().orEmpty()
+                        val album = item.mediaMetadata.albumTitle?.toString().orEmpty()
+                        val length = duration.coerceAtLeast(0).toULong()
+                        onlineBusy = true
+                        onlineStatus = null
+                        scope.launch {
+                            try {
+                                val result = withContext(Dispatchers.IO) { lookupOnlineLyrics(title, artist, album, length) }
+                                if (player.currentMediaItem?.mediaId == id) {
+                                    onlineDetails = result
+                                    onlineStatus = if (result == null) "No matching lyrics found." else "Lyrics from LRCLIB"
+                                }
+                            } catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { if (player.currentMediaItem?.mediaId == id) onlineStatus = "Lyrics lookup failed." }
+                            finally { onlineBusy = false }
+                        }
+                    }
+                })
         }
         if (showQueue) QueueDialog(queueRows, queueSelected, shuffle,
             onClose = { showQueue = false },

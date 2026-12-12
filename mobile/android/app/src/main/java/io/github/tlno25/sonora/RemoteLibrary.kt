@@ -13,9 +13,10 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import io.github.tlno25.sonora.core.RemoteTrack
-import io.github.tlno25.sonora.core.SubsonicSession
+import io.github.tlno25.sonora.core.ServerSession
 import io.github.tlno25.sonora.core.TrackDetails
-import io.github.tlno25.sonora.core.connectSubsonic
+import io.github.tlno25.sonora.core.connectServer
+import io.github.tlno25.sonora.core.ServerKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -24,7 +25,7 @@ import java.util.UUID
 
 /** Maps opaque queue IDs to signed URLs and metadata within the app process only. */
 internal object RemotePlaybackRegistry {
-    data class Source(val uri: Uri, val session: SubsonicSession, val track: RemoteTrack) {
+    data class Source(val uri: Uri, val session: ServerSession, val track: RemoteTrack) {
         override fun toString() = "Source([redacted])"
     }
     private var sources: Map<String, Source> = emptyMap()
@@ -42,6 +43,7 @@ internal class RemoteLibrary private constructor(context: Context) {
             instance ?: RemoteLibrary(context.applicationContext).also { instance = it }
     }
     private val store = ServerCredentialStore(context)
+    var provider by mutableStateOf(ServerKind.SUBSONIC)
     var server by mutableStateOf("")
     var username by mutableStateOf("")
     var password by mutableStateOf("")
@@ -49,17 +51,17 @@ internal class RemoteLibrary private constructor(context: Context) {
     var savedAccount by mutableStateOf(store.hasSaved())
         private set
     var query by mutableStateOf("")
-    var session by mutableStateOf<SubsonicSession?>(null)
+    var session by mutableStateOf<ServerSession?>(null)
     var tracks by mutableStateOf<List<RemoteTrack>>(emptyList())
     var busy by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
 
     suspend fun connect() {
-        val credentials = ServerCredentials(server.trim(), username, password)
+        val credentials = ServerCredentials(server.trim(), username, password, provider.name)
         val remember = rememberAccount
         password = ""
         val active = withContext(Dispatchers.IO) {
-            connectSubsonic(credentials.server, credentials.username, credentials.password)
+            connectServer(ServerKind.valueOf(credentials.provider), credentials.server, credentials.username, credentials.password)
         }
         session = active
         try {
@@ -73,11 +75,12 @@ internal class RemoteLibrary private constructor(context: Context) {
 
     suspend fun reconnect() {
         val credentials = withContext(Dispatchers.IO) { store.read() } ?: throw IllegalStateException("No saved account")
+        provider = ServerKind.valueOf(credentials.provider)
         server = credentials.server
         username = credentials.username
         rememberAccount = true
         session = withContext(Dispatchers.IO) {
-            connectSubsonic(credentials.server, credentials.username, credentials.password)
+            connectServer(ServerKind.valueOf(credentials.provider), credentials.server, credentials.username, credentials.password)
         }
     }
 
@@ -136,7 +139,7 @@ internal fun RemoteLibraryDialog(model: RemoteLibrary, onClose: () -> Unit,
     }
     AlertDialog(
         onDismissRequest = { if (!model.busy) onClose() },
-        title = { Text("Subsonic / Navidrome") },
+        title = { Text("Music server") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (model.session == null) {
@@ -147,17 +150,24 @@ internal fun RemoteLibraryDialog(model: RemoteLibrary, onClose: () -> Unit,
                             TextButton(enabled = !model.busy, onClick = { run { model.forgetSaved() } }) { Text("Forget") }
                         }
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        for (kind in ServerKind.entries) {
+                            FilterChip(selected = model.provider == kind, enabled = !model.busy,
+                                onClick = { model.provider = kind; model.password = "" },
+                                label = { Text(when (kind) { ServerKind.SUBSONIC -> "Subsonic"; ServerKind.JELLYFIN -> "Jellyfin"; ServerKind.PLEX -> "Plex" }) })
+                        }
+                    }
                     OutlinedTextField(model.server, { model.server = it }, enabled = !model.busy,
                         singleLine = true, label = { Text("https://server.example") })
-                    OutlinedTextField(model.username, { model.username = it }, enabled = !model.busy,
+                    if (model.provider != ServerKind.PLEX) OutlinedTextField(model.username, { model.username = it }, enabled = !model.busy,
                         singleLine = true, label = { Text("Username") })
                     OutlinedTextField(model.password, { model.password = it }, enabled = !model.busy,
-                        singleLine = true, visualTransformation = PasswordVisualTransformation(), label = { Text("Password") })
+                        singleLine = true, visualTransformation = PasswordVisualTransformation(), label = { Text(if (model.provider == ServerKind.PLEX) "Plex access token" else "Password") })
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         Checkbox(checked = model.rememberAccount, onCheckedChange = { model.rememberAccount = it }, enabled = !model.busy)
                         Text("Remember account on this device")
                     }
-                    Button(enabled = !model.busy && model.server.isNotBlank() && model.username.isNotBlank() && model.password.isNotEmpty(),
+                    Button(enabled = !model.busy && model.server.isNotBlank() && (model.provider == ServerKind.PLEX || model.username.isNotBlank()) && model.password.isNotEmpty(),
                         onClick = { run { model.connect() } }) { Text("Connect") }
                 } else {
                     if (model.savedAccount) TextButton(enabled = !model.busy, onClick = { run { model.forgetSaved() } }) { Text("Forget saved account") }

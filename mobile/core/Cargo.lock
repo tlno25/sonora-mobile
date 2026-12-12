@@ -1486,6 +1486,7 @@ dependencies = [
  "opensubsonic",
  "reqwest",
  "rustls",
+ "serde_json",
  "storage",
  "tokio",
  "uniffi",

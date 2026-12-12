@@ -43,12 +43,13 @@ struct NowPlayingView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showingLyrics = false
     @State private var showingQueue = false
+    @State private var confirmLookup = false
     @State private var importing = false
     @State private var lyricTarget: String?
     @State private var seeking = false
 
     private var activeLine: Int? {
-        library.details?.synced.lastIndex { Double($0.startMs) / 1000 <= library.position }
+        (library.onlineDetails ?? library.details)?.synced.lastIndex { Double($0.startMs) / 1000 <= library.position }
     }
 
     var body: some View {
@@ -103,6 +104,12 @@ struct NowPlayingView: View {
                                     .background(library.repeatMode != .off ? Color.accentColor.opacity(0.15) : Color.clear, in: Capsule())
                             }.accessibilityLabel(library.repeatMode.label)
                         }
+                        if showingLyrics {
+                            if library.onlineBusy { ProgressView() }
+                            if let status = library.onlineStatus { Text(status).font(.caption).foregroundStyle(.secondary) }
+                            Button("Find lyrics online", systemImage: "magnifyingglass") { confirmLookup = true }
+                                .disabled(library.onlineBusy)
+                        }
                         if showingLyrics && !track.remote {
                             Button("Import lyrics", systemImage: "doc.badge.plus") {
                                 lyricTarget = track.id
@@ -127,6 +134,10 @@ struct NowPlayingView: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
             .sheet(isPresented: $showingQueue) { PlayingQueueView(library: library) }
+            .confirmationDialog("Find lyrics with LRCLIB?", isPresented: $confirmLookup, titleVisibility: .visible) {
+                Button("Search") { Task { await library.lookupLyrics() } }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text("The song title, artist, album and duration will be sent to LRCLIB. No account credentials or audio are sent.") }
             .fileImporter(isPresented: $importing, allowedContentTypes: [
                 .plainText, UTType(filenameExtension: "lrc") ?? .data
             ]) { result in
@@ -143,7 +154,7 @@ struct NowPlayingView: View {
     }
 
     @ViewBuilder private var lyrics: some View {
-        if let details = library.details, !details.synced.isEmpty {
+        if let details = library.onlineDetails ?? library.details, !details.synced.isEmpty {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
@@ -164,7 +175,7 @@ struct NowPlayingView: View {
                     if let active { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(active, anchor: .center) } }
                 }
             }.frame(height: 280)
-        } else if let plain = library.details?.plain, !plain.isEmpty {
+        } else if let plain = (library.onlineDetails ?? library.details)?.plain, !plain.isEmpty {
             ScrollView { Text(plain).frame(maxWidth: .infinity, alignment: .leading) }.frame(height: 280)
         } else {
             ContentUnavailableView("No lyrics", systemImage: "quote.bubble", description: Text(library.current?.remote == true ? "The server has not supplied lyrics for this song." : "Import a UTF-8 LRC or text file for a local song."))

@@ -22,7 +22,7 @@ struct PlaybackEntry {
     let remoteSource: RemoteSource?
 
     struct RemoteSource {
-        let session: SubsonicSession
+        let session: ServerSession
         let track: RemoteTrack
     }
 
@@ -37,7 +37,7 @@ struct PlaybackEntry {
         remoteSource = nil
     }
 
-    init(remote track: RemoteTrack, url: URL, session: SubsonicSession) {
+    init(remote track: RemoteTrack, url: URL, session: ServerSession) {
         id = "remote:" + UUID().uuidString
         title = track.title
         artist = track.artist
@@ -52,6 +52,7 @@ struct PlaybackEntry {
 @MainActor
 final class Library: NSObject, ObservableObject {
     @Published private(set) var tracks: [LocalTrack] = []
+    @Published private(set) var favorites: Set<String> = []
     @Published private(set) var playlists: [LocalPlaylist] = []
     @Published private(set) var current: PlaybackEntry?
     @Published private(set) var playing = false
@@ -61,6 +62,9 @@ final class Library: NSObject, ObservableObject {
     @Published var failure: String?
     @Published private(set) var details: TrackDetails?
     @Published private(set) var artwork: UIImage?
+    @Published private(set) var onlineDetails: TrackDetails?
+    @Published private(set) var onlineBusy = false
+    @Published private(set) var onlineStatus: String?
     @Published private(set) var shuffling = false
     @Published private(set) var repeatMode: RepeatMode = .off
     var isExpandedSeeking = false
@@ -82,6 +86,7 @@ final class Library: NSObject, ObservableObject {
     private var observers: [NSObjectProtocol] = []
     private var interruptedPlayback = false
     private var editingPlaylists = false
+    private var editingFavorites = false
 
     override init() {
         super.init()
@@ -192,6 +197,19 @@ final class Library: NSObject, ObservableObject {
                 return try listPlaylists(directory: directory.path)
             }.value
         } catch { failure = error.localizedDescription }
+    }
+
+    func toggleFavorite(_ track: LocalTrack) async {
+        guard let directory, !editingFavorites else { return }
+        editingFavorites = true
+        defer { editingFavorites = false }
+        let favorite = !favorites.contains(track.id)
+        do {
+            favorites = try await Task.detached {
+                try setFavorite(directory: directory.path, trackId: track.id, favorite: favorite)
+                return Set(try listFavoriteIds(directory: directory.path))
+            }.value
+        } catch { failure = "Could not update favorites." }
     }
 
     func songs(in playlist: LocalPlaylist) -> [LocalTrack] {
@@ -333,6 +351,8 @@ final class Library: NSObject, ObservableObject {
         detailTask?.cancel()
         details = nil
         artwork = nil
+        onlineDetails = nil
+        onlineStatus = nil
         guard let track = current else { return }
         let directory = self.directory
         let id = track.id
@@ -350,6 +370,24 @@ final class Library: NSObject, ObservableObject {
             self.details = result
             self.artwork = image
             self.updateNowPlaying()
+        }
+    }
+
+    func lookupLyrics() async {
+        guard let track = current, !onlineBusy else { return }
+        onlineBusy = true
+        onlineStatus = nil
+        defer { onlineBusy = false }
+        let ms = UInt64(max(0, min(duration.isFinite ? duration * 1000 : 0, 604_800_000)))
+        do {
+            let result = try await Task.detached {
+                try lookupOnlineLyrics(title: track.title, artist: track.artist, album: track.album, durationMs: ms)
+            }.value
+            guard current?.id == track.id else { return }
+            onlineDetails = result
+            onlineStatus = result == nil ? "No matching lyrics found." : "Lyrics from LRCLIB"
+        } catch {
+            if current?.id == track.id { onlineStatus = "Lyrics lookup failed." }
         }
     }
 
@@ -375,31 +413,39 @@ final class Library: NSObject, ObservableObject {
                 .appendingPathComponent("Sonora", isDirectory: true)
             let rows = try await Task.detached {
                 _ = try initializeLibrary(directory: folder.path)
-                return (try listLocalTracks(directory: folder.path), try listPlaylists(directory: folder.path), try? loadPlaybackSnapshot(directory: folder.path))
+                return (try listLocalTracks(directory: folder.path), try listPlaylists(directory: folder.path), try? loadPlaybackSnapshot(directory: folder.path), try listFavoriteIds(directory: folder.path))
             }.value
             directory = folder
             tracks = rows.0
             playlists = rows.1
+            favorites = Set(rows.3)
             if current == nil, let snapshot = rows.2 { restoreSnapshot(snapshot) }
             else if current != nil { persistSnapshot() }
         } catch { failure = error.localizedDescription }
     }
 
-    func importAudio(_ source: URL) async {
-        guard let directory, !loading else { return }
+    func importAudio(_ sources: [URL]) async {
+        guard let directory, !loading, !sources.isEmpty else { return }
         loading = true
         failure = nil
         defer { loading = false }
         do {
             let result = try await Task.detached {
-                let scoped = source.startAccessingSecurityScopedResource()
-                defer { if scoped { source.stopAccessingSecurityScopedResource() } }
-                let added = try importLocalTrack(directory: directory.path, source: source.path,
-                                                 name: source.lastPathComponent)
-                return (added, try listLocalTracks(directory: directory.path))
+                var first: LocalTrack?
+                var failures = 0
+                for source in sources {
+                    let scoped = source.startAccessingSecurityScopedResource()
+                    defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+                    do {
+                        let added = try importLocalTrack(directory: directory.path, source: source.path, name: source.lastPathComponent)
+                        if first == nil { first = added }
+                    } catch { failures += 1 }
+                }
+                return (first, try listLocalTracks(directory: directory.path), failures)
             }.value
             tracks = result.1
-            play(result.0)
+            if current == nil, let first = result.0 { play(first) }
+            if result.2 > 0 { failure = "\(result.2) file(s) could not be imported." }
         } catch { failure = error.localizedDescription }
     }
 
@@ -587,6 +633,27 @@ struct LibraryView: View {
     @State private var showPlayer = false
     @State private var importing = false
     @State private var query = ""
+    @State private var browse = "Songs"
+    @State private var selectedGroup: LibraryGroup?
+    private struct LibraryGroup: Hashable {
+        let name: String
+        let subtitle: String
+    }
+    private func groupKey(_ track: LocalTrack) -> LibraryGroup {
+        if browse == "Albums" {
+            return LibraryGroup(name: track.album.isEmpty ? "Unknown album" : track.album,
+                subtitle: track.albumArtist.isEmpty ? "Unknown artist" : track.albumArtist)
+        }
+        return LibraryGroup(name: track.artist.isEmpty ? "Unknown artist" : track.artist, subtitle: "")
+    }
+    private var showingGroups: Bool {
+        selectedPlaylist == nil && selectedGroup == nil && (browse == "Albums" || browse == "Artists")
+    }
+    private var groups: [LibraryGroup] {
+        Set(visibleTracks.map(groupKey)).sorted {
+            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
+    }
     @State private var newPlaylist = false
     @State private var playlistName = ""
     @State private var selectedPlaylist: String?
@@ -597,18 +664,42 @@ struct LibraryView: View {
     private var visibleTracks: [LocalTrack] {
         let base = library.playlists.first(where: { $0.id == selectedPlaylist }).map { library.songs(in: $0) } ?? library.tracks
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? base : base.filter { [$0.title, $0.artist, $0.album].contains { $0.localizedCaseInsensitiveContains(text) } }
+        let filtered = base.filter { track in
+            (browse != "Favorites" || library.favorites.contains(track.id)) &&
+            (selectedGroup == nil || selectedGroup == groupKey(track)) &&
+            (text.isEmpty || [track.title, track.artist, track.album, track.albumArtist].contains { $0.localizedCaseInsensitiveContains(text) })
+        }
+        if browse == "Albums", selectedGroup != nil {
+            return filtered.sorted { lhs, rhs in
+                if lhs.discNumber != rhs.discNumber { return lhs.discNumber < rhs.discNumber }
+                let a = lhs.trackNumber == 0 ? UInt32.max : lhs.trackNumber
+                let b = rhs.trackNumber == 0 ? UInt32.max : rhs.trackNumber
+                if a != b { return a < b }
+                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+            }
+        }
+        return filtered
     }
 
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    Picker("Library", selection: Binding(get: { browse }, set: { browse = $0; selectedPlaylist = nil; selectedGroup = nil })) {
+                        ForEach(["Songs", "Albums", "Artists", "Favorites"], id: \.self) { Text($0).tag($0) }
+                    }.pickerStyle(.segmented)
+                    if let selectedGroup {
+                        Button { self.selectedGroup = nil } label: {
+                            Label(selectedGroup.name, systemImage: "chevron.left")
+                        }
+                    }
+                }
                 Section("Playlists") {
-                    Button { selectedPlaylist = nil } label: {
+                    Button { selectedPlaylist = nil; browse = "Songs"; selectedGroup = nil } label: {
                         Label("All songs", systemImage: selectedPlaylist == nil ? "checkmark.circle.fill" : "music.note.list")
                     }
                     ForEach(library.playlists, id: \.id) { playlist in
-                        Button { selectedPlaylist = playlist.id } label: {
+                        Button { browse = "Songs"; selectedGroup = nil; selectedPlaylist = playlist.id } label: {
                             Label(playlist.name, systemImage: selectedPlaylist == playlist.id ? "checkmark.circle.fill" : "music.note.list")
                         }
                         .swipeActions { Button("Delete", role: .destructive) { deletingPlaylist = playlist } }
@@ -620,10 +711,20 @@ struct LibraryView: View {
                     ContentUnavailableView("No music", systemImage: "music.note",
                         description: Text("Import an audio file to start listening."))
                 }
+                if showingGroups {
+                    ForEach(groups, id: \.self) { group in
+                        Button { selectedGroup = group } label: {
+                            VStack(alignment: .leading) {
+                                Text(group.name).foregroundStyle(.primary)
+                                if !group.subtitle.isEmpty { Text(group.subtitle).font(.caption).foregroundStyle(.secondary) }
+                            }
+                        }
+                    }
+                } else {
                 ForEach(visibleTracks, id: \.id) { track in
                     Button { library.play(track, in: visibleTracks) } label: {
                         HStack {
-                            Image(systemName: library.current?.id == track.id ? "waveform" : "music.note")
+                            Image(systemName: library.current?.id == track.id ? "waveform" : (library.favorites.contains(track.id) ? "heart.fill" : "music.note"))
                                 .frame(width: 30)
                                 .foregroundStyle(.secondary)
                             VStack(alignment: .leading) {
@@ -634,6 +735,9 @@ struct LibraryView: View {
                         }
                     }
                     .contextMenu {
+                        Button(library.favorites.contains(track.id) ? "Remove favorite" : "Favorite", systemImage: "heart") {
+                            Task { await library.toggleFavorite(track) }
+                        }
                         Button("Play next", systemImage: "text.line.first.and.arrowtriangle.forward") {
                             library.enqueue(track, next: true)
                         }.disabled(!library.canEnqueue(track))
@@ -652,6 +756,7 @@ struct LibraryView: View {
                             }
                         }
                     }
+                }
                 }
             }
             .searchable(text: $query, prompt: "Search music")
@@ -681,7 +786,7 @@ struct LibraryView: View {
             }
             .sheet(isPresented: $showPlayer) { NowPlayingView(library: library) }
             .safeAreaInset(edge: .bottom) { playerControls }
-            .fileImporter(isPresented: $importing, allowedContentTypes: [.audio]) { result in
+            .fileImporter(isPresented: $importing, allowedContentTypes: [.audio], allowsMultipleSelection: true) { result in
                 switch result {
                 case .success(let source): Task { await library.importAudio(source) }
                 case .failure(let error): library.failure = error.localizedDescription

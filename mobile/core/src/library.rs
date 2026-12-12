@@ -3,7 +3,7 @@
 use crate::CoreError;
 use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, TaggedFileExt};
-use lofty::prelude::Accessor;
+use lofty::prelude::{Accessor, ItemKey};
 use lofty::probe::Probe;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,6 +15,9 @@ pub struct LocalTrack {
     pub title: String,
     pub artist: String,
     pub album: String,
+    pub album_artist: String,
+    pub disc_number: u32,
+    pub track_number: u32,
     pub duration_ms: u64,
 }
 
@@ -41,9 +44,13 @@ fn describe(id: String, path: PathBuf) -> LocalTrack {
         .map(|s| s.into_owned()).unwrap_or(fallback);
     let artist = tag.and_then(|tag| tag.artist()).map(|s| s.into_owned()).unwrap_or_default();
     let album = tag.and_then(|tag| tag.album()).map(|s| s.into_owned()).unwrap_or_default();
+    let album_artist = tag.and_then(|tag| tag.get_string(ItemKey::AlbumArtist))
+        .filter(|value| !value.trim().is_empty()).map(str::to_owned).unwrap_or_else(|| artist.clone());
+    let disc_number = tag.and_then(|tag| tag.disk()).unwrap_or(0);
+    let track_number = tag.and_then(|tag| tag.track()).unwrap_or(0);
     let duration_ms = tagged.as_ref().map(|file| file.properties().duration().as_millis()
         .min(u64::MAX as u128) as u64).unwrap_or(0);
-    LocalTrack { id, path: path.to_string_lossy().into_owned(), title, artist, album, duration_ms }
+    LocalTrack { id, path: path.to_string_lossy().into_owned(), title, artist, album, album_artist, disc_number, track_number, duration_ms }
 }
 
 #[uniffi::export]

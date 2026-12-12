@@ -45,8 +45,9 @@ internal fun decodeCover(bytes: ByteArray): Bitmap? {
 internal fun NowPlayingDialog(item: MediaItem, artwork: Bitmap?, details: TrackDetails?,
     position: Long, duration: Long, playing: Boolean, shuffle: Boolean, repeat: Int, hasNext: Boolean,
     onClose: () -> Unit, onPlayPause: () -> Unit, onPrevious: () -> Unit, onNext: () -> Unit,
-    onSeek: (Long) -> Unit, onShuffle: () -> Unit, onRepeat: () -> Unit, onImportLyrics: () -> Unit, onShowQueue: () -> Unit) {
+    onSeek: (Long) -> Unit, onShuffle: () -> Unit, onRepeat: () -> Unit, onImportLyrics: () -> Unit, onShowQueue: () -> Unit, onlineBusy: Boolean, onlineStatus: String?, onLookupLyrics: () -> Unit) {
     var showLyrics by remember { mutableStateOf(false) }
+    var confirmLookup by remember { mutableStateOf(false) }
     var dragging by remember(item.mediaId) { mutableStateOf<Float?>(null) }
     val synced = details?.synced.orEmpty()
     val active = synced.indexOfLast { it.startMs <= position.coerceAtLeast(0).toULong() }
@@ -78,6 +79,11 @@ internal fun NowPlayingDialog(item: MediaItem, artwork: Bitmap?, details: TrackD
                         item { Text(details?.plain?.takeIf { it.isNotBlank() } ?: "No lyrics available.") }
                     }
                 }
+                if (showLyrics) {
+                    if (onlineBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    onlineStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    TextButton(enabled = !onlineBusy, onClick = { confirmLookup = true }) { Text("Find lyrics online") }
+                }
                 Text(item.mediaMetadata.title?.toString() ?: "Audio", style = MaterialTheme.typography.titleLarge)
                 Text(item.mediaMetadata.artist?.toString().orEmpty(), style = MaterialTheme.typography.bodyMedium)
                 Slider(value = (dragging ?: position.toFloat()).coerceIn(0f, duration.coerceAtLeast(1).toFloat()),
@@ -107,6 +113,13 @@ internal fun NowPlayingDialog(item: MediaItem, artwork: Bitmap?, details: TrackD
         },
         confirmButton = { TextButton(onClick = onClose) { Text("Done") } },
         dismissButton = { TextButton(onClick = onShowQueue) { Text("Queue") } }
+    )
+    if (confirmLookup) AlertDialog(
+        onDismissRequest = { confirmLookup = false },
+        title = { Text("Find lyrics with LRCLIB?") },
+        text = { Text("The song title, artist, album and duration will be sent to LRCLIB. No account credentials or audio are sent.") },
+        confirmButton = { TextButton(onClick = { confirmLookup = false; onLookupLyrics() }) { Text("Search") } },
+        dismissButton = { TextButton(onClick = { confirmLookup = false }) { Text("Cancel") } }
     )
 }
 

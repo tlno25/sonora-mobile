@@ -5,6 +5,7 @@ struct ServerCredentials: Codable, CustomStringConvertible {
     let server: String
     let username: String
     let password: String
+    var provider: String? = nil
     var description: String { "ServerCredentials([redacted])" }
 }
 

@@ -28,7 +28,7 @@ fn network(detail: &str) -> CoreError {
     CoreError::Network { detail: detail.to_owned() }
 }
 
-fn normalize_server(raw: &str) -> Result<String, CoreError> {
+pub(crate) fn normalize_server(raw: &str) -> Result<String, CoreError> {
     let value = Url::parse(raw.trim()).map_err(|_| network("Enter a valid HTTPS server address."))?;
     if value.scheme() != "https" || value.host_str().is_none() || !value.username().is_empty()
         || value.password().is_some() || value.query().is_some() || value.fragment().is_some()
@@ -38,13 +38,13 @@ fn normalize_server(raw: &str) -> Result<String, CoreError> {
     Ok(value.as_str().trim_end_matches('/').to_owned())
 }
 
-fn runtime() -> Result<&'static Runtime, CoreError> {
+pub(crate) fn runtime() -> Result<&'static Runtime, CoreError> {
     static RUNTIME: OnceLock<Result<Runtime, std::io::Error>> = OnceLock::new();
     RUNTIME.get_or_init(|| tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build())
         .as_ref().map_err(|_| network("Unable to initialize the network runtime."))
 }
 
-fn secure_http() -> Result<reqwest::Client, CoreError> {
+pub(crate) fn secure_http() -> Result<reqwest::Client, CoreError> {
     // Use public WebPKI roots instead of depending on an Android Java TLS verifier from Rust.
     // Keep verification enabled and refuse cross-origin and insecure redirects.
     let _ = rustls::crypto::ring::default_provider().install_default();

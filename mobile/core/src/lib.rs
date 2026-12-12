@@ -1,3 +1,6 @@
+mod favorites;
+mod online_lyrics;
+mod server;
 mod playback_state;
 mod track_details;
 mod library;

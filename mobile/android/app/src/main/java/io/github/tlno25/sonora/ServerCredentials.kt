@@ -11,7 +11,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-internal data class ServerCredentials(val server: String, val username: String, val password: String) {
+internal data class ServerCredentials(val server: String, val username: String, val password: String, val provider: String = "SUBSONIC") {
     override fun toString() = "ServerCredentials([redacted])"
 }
 
@@ -42,7 +42,7 @@ internal class ServerCredentialStore(context: Context) {
         cipher.init(Cipher.ENCRYPT_MODE, key)
         cipher.updateAAD(aad)
         val plaintext = JSONObject().put("server", credentials.server)
-            .put("username", credentials.username).put("password", credentials.password)
+            .put("username", credentials.username).put("password", credentials.password).put("provider", credentials.provider)
             .toString().toByteArray(Charsets.UTF_8)
         val encrypted = try { cipher.doFinal(plaintext) } finally { plaintext.fill(0) }
         val envelope = JSONObject().put("iv", encode(cipher.iv)).put("data", encode(encrypted))
@@ -58,7 +58,7 @@ internal class ServerCredentialStore(context: Context) {
         val plaintext = cipher.doFinal(decode(envelope.getString("data")))
         return try {
             val account = JSONObject(String(plaintext, Charsets.UTF_8))
-            ServerCredentials(account.getString("server"), account.getString("username"), account.getString("password"))
+            ServerCredentials(account.getString("server"), account.getString("username"), account.getString("password"), account.optString("provider", "SUBSONIC"))
         } finally { plaintext.fill(0) }
     }
 

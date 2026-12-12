@@ -3,14 +3,22 @@ import Foundation
 
 @MainActor
 final class RemoteLibrary: ObservableObject {
+    @Published var provider: ServerKind = .subsonic
     @Published var server = ""
+
+    private static func kind(_ value: String?) -> ServerKind {
+        switch value { case "jellyfin": return .jellyfin; case "plex": return .plex; default: return .subsonic }
+    }
+    private var providerName: String {
+        switch provider { case .jellyfin: return "jellyfin"; case .plex: return "plex"; case .subsonic: return "subsonic" }
+    }
     @Published var username = ""
     @Published var password = ""
     @Published var query = ""
     @Published var rememberAccount = false
     @Published private(set) var savedAccount = false
     @Published private(set) var credentialStoreAvailable = true
-    @Published private(set) var session: SubsonicSession?
+    @Published private(set) var session: ServerSession?
     @Published private(set) var tracks: [RemoteTrack] = []
     @Published private(set) var busy = false
     @Published var failure: String?
@@ -27,12 +35,13 @@ final class RemoteLibrary: ObservableObject {
         busy = true
         failure = nil
         defer { busy = false }
-        let credentials = ServerCredentials(server: server.trimmingCharacters(in: .whitespacesAndNewlines), username: username, password: password)
+        let credentials = ServerCredentials(server: server.trimmingCharacters(in: .whitespacesAndNewlines), username: username, password: password, provider: providerName)
         let remember = rememberAccount
+        let kind = provider
         password = ""
         do {
             session = try await Task.detached {
-                try connectSubsonic(server: credentials.server, username: credentials.username, password: credentials.password)
+                try connectServer(kind: kind, server: credentials.server, username: credentials.username, password: credentials.password)
             }.value
         } catch {
             failure = "Could not connect. Check the server address, certificate and credentials."
@@ -59,11 +68,13 @@ final class RemoteLibrary: ObservableObject {
                 savedAccount = false
                 return
             }
+            let kind = Self.kind(credentials.provider)
+            provider = kind
             server = credentials.server
             username = credentials.username
             rememberAccount = true
             session = try await Task.detached {
-                try connectSubsonic(server: credentials.server, username: credentials.username, password: credentials.password)
+                try connectServer(kind: kind, server: credentials.server, username: credentials.username, password: credentials.password)
             }.value
         } catch { failure = "Unable to reconnect. Check the saved account and server connection." }
     }
@@ -137,14 +148,20 @@ struct RemoteLibraryView: View {
                         }
                     }
                     Section("Server") {
+                        Picker("Provider", selection: $model.provider) {
+                            Text("Subsonic / Navidrome").tag(ServerKind.subsonic)
+                            Text("Jellyfin").tag(ServerKind.jellyfin)
+                            Text("Plex").tag(ServerKind.plex)
+                        }.disabled(model.busy)
+                        .onChange(of: model.provider) { _, _ in model.password = "" }
                         TextField("https://server.example", text: $model.server)
                             .textContentType(.URL).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                        TextField("Username", text: $model.username).textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
-                        SecureField("Password", text: $model.password).textContentType(.password)
+                        if model.provider != .plex { TextField("Username", text: $model.username).textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled() }
+                        SecureField(model.provider == .plex ? "Plex access token" : "Password", text: $model.password).textContentType(.password)
                         Toggle("Remember account on this device", isOn: $model.rememberAccount)
                             .disabled(!model.credentialStoreAvailable)
                         Button("Connect") { Task { await model.connect() } }
-                            .disabled(model.busy || model.server.isEmpty || model.username.isEmpty || model.password.isEmpty)
+                            .disabled(model.busy || model.server.isEmpty || (model.provider != .plex && model.username.isEmpty) || model.password.isEmpty)
                     }
                     Text(model.credentialStoreAvailable ? "Use your own HTTPS music server. Remembered accounts are stored in Keychain; otherwise credentials are kept in memory only." : "Keychain is unavailable. You can still connect for this session.")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -184,7 +201,7 @@ struct RemoteLibraryView: View {
                 if let failure = model.failure { Text(failure).foregroundStyle(.red) }
             }
             .task { await model.refreshSavedAccount() }
-            .navigationTitle("Subsonic")
+            .navigationTitle("Music server")
             .toolbar { Button("Done") { dismiss() }.disabled(model.busy) }
             .interactiveDismissDisabled(model.busy)
         }
