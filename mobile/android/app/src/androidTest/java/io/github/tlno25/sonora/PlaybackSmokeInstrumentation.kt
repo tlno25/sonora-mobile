@@ -1,13 +1,17 @@
 package io.github.tlno25.sonora
 
-import android.app.Activity
-import android.app.Instrumentation
 import android.content.ComponentName
 import android.content.Intent
-import android.os.Bundle
 import android.graphics.Bitmap
-import android.view.accessibility.AccessibilityNodeInfo
 import android.os.SystemClock
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -27,26 +31,15 @@ import kotlin.math.sin
 
 /** Runs only on the isolated CI emulator. Exercises the real app/service and Rust JNI. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-class PlaybackSmokeInstrumentation : Instrumentation() {
-    override fun onCreate(arguments: Bundle?) {
-        super.onCreate(arguments)
-        start()
-    }
-
-    override fun onStart() {
-        try {
-            playbackSmoke()
-            finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\nSONORA_PLAYBACK_SMOKE_OK\n") })
-        } catch (error: Throwable) {
-            finish(Activity.RESULT_CANCELED, Bundle().apply {
-                putString("stream", "\nSONORA_PLAYBACK_SMOKE_FAILED: ${error.stackTraceToString()}\n")
-            })
-        }
-    }
+@RunWith(AndroidJUnit4::class)
+class PlaybackSmokeInstrumentation {
+    @get:Rule val compose = createEmptyComposeRule()
+    private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+    private val targetContext get() = instrumentation.targetContext
 
     private fun <T> main(action: () -> T): T {
         val result = AtomicReference<Result<T>>()
-        runOnMainSync { result.set(runCatching(action)) }
+        instrumentation.runOnMainSync { result.set(runCatching(action)) }
         return result.get().getOrThrow()
     }
 
@@ -72,28 +65,16 @@ class PlaybackSmokeInstrumentation : Instrumentation() {
         file.writeBytes(buffer.array())
     }
 
-    private fun findLabel(label: String): AccessibilityNodeInfo? {
-        val root = uiAutomation.rootInActiveWindow ?: return null
-        return root.findAccessibilityNodeInfosByText(label).firstOrNull {
-            it.text?.toString() == label || it.contentDescription?.toString() == label
+    private fun awaitTag(tag: String) {
+        compose.waitUntil(30_000) {
+            compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
-    }
-
-    private fun clickLabel(label: String) {
-        until("visible control: $label") { findLabel(label) != null }
-        var node = findLabel(label)
-        while (node != null) {
-            if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
-            node = node.parent
-        }
-        error("Could not activate $label")
+        compose.onNodeWithTag(tag, useUnmergedTree = true).assertIsDisplayed()
     }
 
     private fun capture(name: String) {
-        waitForIdleSync()
-        // Let the final navigation/Compose animation settle before sampling the real surface.
-        SystemClock.sleep(350)
-        val image = checkNotNull(uiAutomation.takeScreenshot()) { "Screenshot unavailable" }
+        compose.waitForIdle()
+        val image = checkNotNull(instrumentation.uiAutomation.takeScreenshot()) { "Screenshot unavailable" }
         val folder = File(targetContext.filesDir, "ci-screenshots").apply { mkdirs() }
         try {
             File(folder, "$name.png").outputStream().use { stream ->
@@ -102,7 +83,8 @@ class PlaybackSmokeInstrumentation : Instrumentation() {
         } finally { image.recycle() }
     }
 
-    private fun playbackSmoke() {
+    @Test
+    fun playbackSmoke() {
         val color = byteArrayOf(40, 180.toByte(), 220.toByte(), 255.toByte())
         val pixels = ByteArray(64 * 64 * 4) { i -> color[i % 4] }
         val colors = checkNotNull(io.github.tlno25.sonora.core.artworkTheme(pixels))
@@ -122,7 +104,7 @@ class PlaybackSmokeInstrumentation : Instrumentation() {
             trackIds = listOf(first.id, second.id), shuffleOrder = listOf(second.id, first.id),
             selectedId = second.id, positionMs = 2000uL, shuffle = true, repeatMode = 1.toUByte()
         ))
-        val activity = startActivitySync(Intent(Intent.ACTION_MAIN).apply {
+        val scenario = ActivityScenario.launch<MainActivity>(Intent(Intent.ACTION_MAIN).apply {
             component = ComponentName(context, MainActivity::class.java)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         })
@@ -137,15 +119,21 @@ class PlaybackSmokeInstrumentation : Instrumentation() {
                         controller.playbackState == Player.STATE_READY && abs(controller.currentPosition - 2000) < 500
                 }
             }
-            until("home screen") { findLabel("Your music") != null }
+            awaitTag("home-heading")
             capture("home")
-            clickLabel("Library")
-            until("songs screen") { uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText("First")?.isNotEmpty() == true }
+            // Use Compose's own semantics tree rather than Android's merged
+            // AccessibilityNodeInfo text lookup, which is not a UI test contract.
+            compose.onNodeWithTag("navigate-songs").performClick()
+            awaitTag("songs-search")
+            compose.waitUntil(30_000) {
+                compose.onAllNodesWithText("First", substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
             capture("songs")
-            clickLabel("Open now playing")
-            until("expanded player") { findLabel("Now playing") != null }
+            compose.onNodeWithTag("mini-player").performClick()
+            awaitTag("expanded-player")
             capture("now-playing")
-            clickLabel("Close")
+            compose.onNodeWithTag("close-player").performClick()
+            awaitTag("songs-search")
             main {
                 check(!controller.playWhenReady) { "Restore must not autoplay" }
                 check(controller.shuffleModeEnabled)
@@ -172,11 +160,13 @@ class PlaybackSmokeInstrumentation : Instrumentation() {
                 controller.clearMediaItems()
             }
             until("clear saved queue") { loadPlaybackSnapshot(directory) == null }
+        } catch (error: Throwable) {
+            runCatching { compose.onRoot(useUnmergedTree = true).printToLog("SonoraSmoke") }
+            runCatching { capture("failure") }
+            throw error
         } finally {
-            main {
-                MediaController.releaseFuture(future)
-                activity.finish()
-            }
+            main { MediaController.releaseFuture(future) }
+            scenario.close()
         }
     }
 }

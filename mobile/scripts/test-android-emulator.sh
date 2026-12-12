@@ -11,12 +11,19 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 adb install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell pm clear io.github.tlno25.sonora_mobile
 adb shell input keyevent 82
-adb shell am instrument -w -r io.github.tlno25.sonora_mobile.test/io.github.tlno25.sonora.PlaybackSmokeInstrumentation | tee "$RUNNER_TEMP/sonora-android-smoke.log"
-grep -F 'SONORA_PLAYBACK_SMOKE_OK' "$RUNNER_TEMP/sonora-android-smoke.log"
-grep -F 'INSTRUMENTATION_CODE: -1' "$RUNNER_TEMP/sonora-android-smoke.log"
-
 mkdir -p "$RUNNER_TEMP/sonora-android-screenshots"
+collect() {
+  for name in home songs now-playing failure; do
+    if ! adb exec-out run-as io.github.tlno25.sonora_mobile cat "files/ci-screenshots/$name.png" > "$RUNNER_TEMP/sonora-android-screenshots/$name.png" 2>/dev/null; then
+      rm -f "$RUNNER_TEMP/sonora-android-screenshots/$name.png"
+    fi
+  done
+  adb logcat -d -s SonoraSmoke AndroidRuntime > "$RUNNER_TEMP/sonora-android-screenshots/logcat.txt" || true
+}
+trap collect EXIT
+adb shell am instrument -w -r -e class io.github.tlno25.sonora.PlaybackSmokeInstrumentation io.github.tlno25.sonora_mobile.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/sonora-android-smoke.log"
+grep -Eq 'OK \(1 test\)' "$RUNNER_TEMP/sonora-android-smoke.log"
+collect
 for name in home songs now-playing; do
-  adb exec-out run-as io.github.tlno25.sonora_mobile cat "files/ci-screenshots/$name.png" > "$RUNNER_TEMP/sonora-android-screenshots/$name.png"
   test -s "$RUNNER_TEMP/sonora-android-screenshots/$name.png"
 done

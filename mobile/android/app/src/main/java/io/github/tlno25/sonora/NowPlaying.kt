@@ -13,6 +13,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
@@ -61,8 +62,8 @@ internal fun NowPlayingDialog(item: MediaItem, artwork: Bitmap?, details: TrackD
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    TransportButton(R.drawable.sonora_chevron_left, "Close", onClick = onClose)
-                    Text("Now playing", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    IconButton(onClick = onClose, modifier = Modifier.testTag("close-player")) { SonoraIcon(R.drawable.sonora_chevron_left, "Close") }
+                    Text("Now playing", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).testTag("expanded-player"))
                     TransportButton(R.drawable.sonora_list_music, "Queue", onClick = onShowQueue)
                 }
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally,

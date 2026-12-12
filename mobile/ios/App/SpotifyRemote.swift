@@ -90,7 +90,10 @@ final class SpotifyRemoteModel: NSObject, ObservableObject, SPTAppRemoteDelegate
         }
     }
 
-    func appRemoteDidEstablishConnection(_ appRemote: SPTAppRemote) {
+    nonisolated func appRemoteDidEstablishConnection(_ appRemote: SPTAppRemote) {
+        Task { @MainActor [weak self] in self?.didConnect(appRemote) }
+    }
+    private func didConnect(_ appRemote: SPTAppRemote) {
         guard remote === appRemote else { return }
         timeout?.cancel()
         connecting = false
@@ -103,28 +106,41 @@ final class SpotifyRemoteModel: NSObject, ObservableObject, SPTAppRemoteDelegate
         })
     }
 
-    func appRemote(_ appRemote: SPTAppRemote, didFailConnectionAttemptWithError error: Error?) {
+    nonisolated func appRemote(_ appRemote: SPTAppRemote, didFailConnectionAttemptWithError error: Error?) {
+        Task { @MainActor [weak self] in self?.didFail(appRemote) }
+    }
+    private func didFail(_ appRemote: SPTAppRemote) {
         guard remote === appRemote else { return }
         disconnect()
         message = "Spotify connection failed. Check your Client ID and registered bundle identifier."
     }
 
-    func appRemote(_ appRemote: SPTAppRemote, didDisconnectWithError error: Error?) {
+    nonisolated func appRemote(_ appRemote: SPTAppRemote, didDisconnectWithError error: Error?) {
+        let failed = error != nil
+        Task { @MainActor [weak self] in self?.didDisconnect(appRemote, failed: failed) }
+    }
+    private func didDisconnect(_ appRemote: SPTAppRemote, failed: Bool) {
         guard remote === appRemote else { return }
         connecting = false
         connected = false
         busy = false
         state = nil
-        if error != nil { message = "Spotify controller disconnected." }
+        if failed { message = "Spotify controller disconnected." }
     }
 
-    func playerStateDidChange(_ playerState: SPTAppRemotePlayerState) {
-        guard connected else { return }
-        state = playerState
+    nonisolated func playerStateDidChange(_ playerState: SPTAppRemotePlayerState) {
+        Task { @MainActor [weak self] in
+            guard let self, self.connected, self.remote?.isConnected == true else { return }
+            self.state = playerState
+        }
     }
 
-    private func callback(_ result: Any?, _ error: Error?) {
-        if error != nil { message = "Spotify rejected the playback action." }
+    nonisolated private func callback(_ result: Any?, _ error: Error?) {
+        if error != nil {
+            Task { @MainActor [weak self] in
+                self?.message = "Spotify rejected the playback action."
+            }
+        }
     }
 
     func toggle() {

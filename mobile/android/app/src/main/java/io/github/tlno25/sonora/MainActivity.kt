@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -422,7 +423,7 @@ class MainActivity : ComponentActivity() {
                     TransportButton(R.drawable.sonora_settings, "Settings") { showSettings = true }
                     TransportButton(R.drawable.sonora_plus, "Import music", enabled = !loading) { open.launch(arrayOf("audio/*")) }
                 }
-                if (browse == "Search" || libraryPage) OutlinedTextField(filter, { filter = it }, modifier = Modifier.fillMaxWidth(),
+                if (browse == "Search" || libraryPage) OutlinedTextField(filter, { filter = it }, modifier = Modifier.fillMaxWidth().testTag("songs-search"),
                     singleLine = true, label = { Text("Search music") }, leadingIcon = { SonoraIcon(R.drawable.sonora_search) })
                 if (libraryPage && !wide) androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(navItems.filter { it.first in listOf("Songs","Albums","Artists","Favorites","Playlists") }) { (mode, icon) ->
@@ -458,10 +459,10 @@ class MainActivity : ComponentActivity() {
                 LazyColumn(Modifier.weight(1f)) {
                     if (browse == "Home") item {
                         Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Your music", style = MaterialTheme.typography.headlineLarge)
+                            Text("Your music", modifier = Modifier.testTag("home-heading"), style = MaterialTheme.typography.headlineLarge)
                             Text("One library. All your music.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = { navigate("Songs") }) { Text("${tracks.size} songs") }
+                                OutlinedButton(onClick = { navigate("Songs") }, modifier = Modifier.testTag("navigate-songs")) { Text("${tracks.size} songs") }
                                 OutlinedButton(onClick = { navigate("Favorites") }) { Text("${favorites.size} favorites") }
                             }
                             TextButton(onClick = { navigate("Recents") }) { Text("Recently played") }
@@ -574,7 +575,7 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                         Column(Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                                Row(Modifier.weight(1f).clickable { expanded = true }.semantics { contentDescription = "Open now playing" }, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                Row(Modifier.weight(1f).testTag("mini-player").clickable { expanded = true }.semantics { contentDescription = "Open now playing" }, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     CoverArtwork(artwork, Modifier.size(44.dp))
                                     Column(Modifier.weight(1f)) {
