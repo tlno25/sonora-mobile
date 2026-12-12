@@ -64,6 +64,7 @@ final class Library: NSObject, ObservableObject {
     @Published var failure: String?
     @Published private(set) var details: TrackDetails?
     @Published private(set) var artwork: UIImage?
+    @Published private(set) var currentTheme: ArtworkTheme?
     @Published private(set) var onlineDetails: TrackDetails?
     @Published private(set) var onlineBusy = false
     @Published private(set) var onlineStatus: String?
@@ -408,6 +409,7 @@ final class Library: NSObject, ObservableObject {
         detailTask?.cancel()
         details = nil
         artwork = nil
+        currentTheme = nil
         onlineDetails = nil
         onlineStatus = nil
         guard let track = current else { return }
@@ -422,10 +424,14 @@ final class Library: NSObject, ObservableObject {
                 return try? localTrackDetails(directory: directory.path, trackId: id)
             }.value
             guard !Task.isCancelled, let self, self.current?.id == id, let result else { return }
-            let image = await Task.detached(priority: .utility) { CoverDecoder.decode(Data(result.artwork)) }.value
+            let (image, theme) = await Task.detached(priority: .utility) {
+                let image = CoverDecoder.decode(Data(result.artwork))
+                return (image, ArtworkThemeDecoder.decode(image))
+            }.value
             guard !Task.isCancelled, self.current?.id == id else { return }
             self.details = result
             self.artwork = image
+            self.currentTheme = theme
             self.updateNowPlaying()
         }
     }
@@ -708,6 +714,8 @@ final class Library: NSObject, ObservableObject {
 struct LibraryView: View {
     @ObservedObject var library: Library
     @StateObject private var remote = RemoteLibrary()
+    @StateObject private var spotify = SpotifyRemoteModel()
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showRemote = false
     @State private var showServices = false
     @State private var showSettings = false
@@ -715,6 +723,7 @@ struct LibraryView: View {
     @State private var showQueueSheet = false
     @State private var clearHistory = false
     @AppStorage("sonora.appearance") private var appearance = "System"
+    @AppStorage("sonora.adaptiveTheme") private var adaptiveTheme = false
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.colorScheme) private var colorScheme
     @State private var showPlayer = false
@@ -776,7 +785,12 @@ struct LibraryView: View {
         return filtered
     }
 
-    private var palette: SonoraPalette { SonoraPalette(dark: colorScheme == .dark) }
+    private var effectiveDark: Bool { appearance == "Dark" || (appearance != "Light" && colorScheme == .dark) }
+    private var artworkColors: AdaptiveColors? {
+        guard adaptiveTheme, let theme = library.currentTheme else { return nil }
+        return effectiveDark ? theme.dark : theme.light
+    }
+    private var palette: SonoraPalette { SonoraPalette(dark: effectiveDark, adaptive: artworkColors) }
     private var isLibraryPage: Bool { !["Home","Search","Services","Recents"].contains(browse) }
     private var pageTitle: String {
         if let group = selectedGroup { return group.name }
@@ -993,7 +1007,7 @@ struct LibraryView: View {
                 }
             }
             .background(palette.background)
-            .tint(palette.foreground)
+            .tint(palette.accent)
             .navigationTitle(pageTitle)
             .navigationBarTitleDisplayMode(.inline)
             .confirmationDialog("Clear recent playback?", isPresented: $clearHistory) {
@@ -1043,7 +1057,7 @@ struct LibraryView: View {
                 RemoteLibraryView(model: remote, library: library)
             }
             .sheet(isPresented: $showQueueSheet) { PlayingQueueView(library: library) }
-            .sheet(isPresented: $showServices) { StreamingServices(pauseNative: { library.setPlaying(false) }) }
+            .sheet(isPresented: $showServices) { StreamingServices(pauseNative: { library.setPlaying(false) }, spotify: spotify) }
             .sheet(isPresented: $showSettings) {
                 NavigationStack {
                     List {
@@ -1051,7 +1065,7 @@ struct LibraryView: View {
                             Picker("Theme", selection: $appearance) {
                                 ForEach(["System","Light","Dark"], id: \.self) { Text($0).tag($0) }
                             }
-                            Text("Sonora neutral palette").foregroundStyle(.secondary)
+                            Toggle("Adaptive artwork theme", isOn: $adaptiveTheme)
                             Text("Liquid Glass on iOS 26 and later").foregroundStyle(.secondary)
                         }
                         Section("Sources") {
@@ -1080,7 +1094,10 @@ struct LibraryView: View {
             .alert("Sonora", isPresented: Binding(get: { library.failure != nil }, set: { if !$0 { library.failure = nil } })) {
                 Button("OK", role: .cancel) { library.failure = nil }
             } message: { Text(library.failure ?? "") }
-        }.preferredColorScheme(appearance == "Dark" ? .dark : (appearance == "Light" ? .light : nil))
+        }.onOpenURL { spotify.handleURL($0) }
+            .onChange(of: scenePhase) { _, phase in spotify.phaseChanged(phase) }
+            .environment(\.sonoraArtworkColors, artworkColors)
+            .preferredColorScheme(appearance == "Dark" ? .dark : (appearance == "Light" ? .light : nil))
     }
 
     @ViewBuilder private var playerControls: some View {
@@ -1110,7 +1127,7 @@ struct LibraryView: View {
                 }).disabled(library.duration <= 0)
                     .accessibilityLabel("Playback position")
             }.padding(.horizontal, 12).padding(.vertical, 8)
-                .foregroundStyle(palette.foreground).tint(palette.foreground)
+                .foregroundStyle(palette.foreground).tint(palette.accent)
                 .sonoraGlass(radius: 24)
         }
     }

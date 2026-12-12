@@ -32,4 +32,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.11.1")
     implementation("androidx.media3:media3-session:1.11.1")
     implementation("net.java.dev.jna:jna:5.19.1@aar")
+    // Official Spotify App Remote transports control commands; the Spotify app decodes audio.
+    implementation(files("libs/spotify-app-remote-release-0.8.0.aar"))
+    implementation("com.google.code.gson:gson:2.15.0")
 }

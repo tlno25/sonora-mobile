@@ -35,6 +35,12 @@ jobs:
         with:
           workspaces: mobile/core
           key: android
+      - name: Obtain pinned official Spotify Android SDK
+        run: |
+          mkdir -p mobile/android/app/libs
+          curl --fail --location --retry 3 --output mobile/android/app/libs/spotify-app-remote-release-0.8.0.aar https://github.com/spotify/android-sdk/releases/download/v0.8.0-appremote_v2.1.0-auth/spotify-app-remote-release-0.8.0.aar
+          test "$(wc -c < mobile/android/app/libs/spotify-app-remote-release-0.8.0.aar)" -eq 132749
+          unzip -tq mobile/android/app/libs/spotify-app-remote-release-0.8.0.aar
       - run: bash mobile/scripts/build-core.sh android
       - name: Assemble APK
         run: gradle -p mobile/android assembleDebug --stacktrace

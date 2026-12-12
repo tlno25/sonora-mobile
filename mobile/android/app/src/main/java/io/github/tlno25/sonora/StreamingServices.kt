@@ -6,6 +6,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.webkit.WebResourceRequest
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -57,9 +59,18 @@ internal fun StreamingServices(lifecycleOwner: LifecycleOwner, onClose: () -> Un
                 if (link != null) {
                     Text(link.title, style = MaterialTheme.typography.titleLarge)
                     if (link.subtitle.isNotBlank()) Text(link.subtitle)
-                    EmbeddedService(link, lifecycleOwner, Modifier.fillMaxWidth().height(if (link.provider == PublicProvider.YOUTUBE) 260.dp else 380.dp))
-                    Button(onClick = { external(link.canonicalUrl) }) { Text("Open in official app or browser") }
-                    Text("Playback uses the provider's official player. Availability, previews and account restrictions are controlled by that service.", style = MaterialTheme.typography.bodySmall)
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (link.provider == PublicProvider.YOUTUBE) {
+                            EmbeddedService(link, lifecycleOwner, Modifier.fillMaxWidth().height(260.dp))
+                        } else {
+                            var preview by remember(link.id) { mutableStateOf(false) }
+                            if (preview) EmbeddedService(link, lifecycleOwner, Modifier.fillMaxWidth().height(380.dp))
+                            TextButton(onClick = { preview = !preview }) { Text(if (preview) "Close preview" else "Open Spotify embed") }
+                            if (!preview) SpotifyRemoteControls(link, lifecycleOwner, onOpenPlayer)
+                        }
+                        Button(onClick = { external(link.canonicalUrl) }) { Text("Open in official app or browser") }
+                        Text("Playback uses the provider's official player. Availability, previews and account restrictions are controlled by that service.", style = MaterialTheme.typography.bodySmall)
+                    }
                 } else {
                     Text("YouTube / YouTube Music · Spotify", style = MaterialTheme.typography.titleMedium)
                     OutlinedTextField(input, { input = it }, label = { Text("Paste a video or Spotify link") }, singleLine = true, modifier = Modifier.fillMaxWidth())

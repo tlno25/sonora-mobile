@@ -1,0 +1,210 @@
+import SwiftUI
+import SpotifyiOS
+
+/// Official Spotify App Remote, separate from AVPlayer and the local queue.
+/// The provider owns the actual audio session, entitlements, and playback restrictions.
+@MainActor
+final class SpotifyRemoteModel: NSObject, ObservableObject, SPTAppRemoteDelegate, SPTAppRemotePlayerStateDelegate {
+    static let redirect = URL(string: "sonora-mobile://spotify-callback")!
+    @Published private(set) var busy = false
+    @Published private(set) var connected = false
+    @Published private(set) var state: SPTAppRemotePlayerState?
+    @Published private(set) var message: String?
+    private var remote: SPTAppRemote?
+    private var awaitingAuthorization = false
+    private var connecting = false
+    private var wantsConnection = false
+    private var timeout: Task<Void, Never>?
+
+    func authorize(clientID: String, link: ServiceLink, pauseNative: () -> Void) {
+        guard !busy, link.provider == .spotify else { return }
+        guard clientID.range(of: "^[a-fA-F0-9]{32}$", options: .regularExpression) != nil else {
+            message = "Enter your registered Spotify Client ID."
+            return
+        }
+        disconnect()
+        let configuration = SPTConfiguration(clientID: clientID, redirectURL: Self.redirect)
+        let instance = SPTAppRemote(configuration: configuration, logLevel: .none)
+        remote = instance
+        instance.delegate = self
+        busy = true
+        wantsConnection = true
+        awaitingAuthorization = true
+        message = nil
+        pauseNative()
+        instance.authorizeAndPlayURI("spotify:\(link.kind):\(link.id)") { [weak self, weak instance] installed in
+            Task { @MainActor in
+                guard let self, let instance, self.remote === instance else { return }
+                if !installed {
+                    self.disconnect()
+                    self.message = "Install the Spotify app and sign in first."
+                }
+            }
+        }
+        startTimeout(instance)
+    }
+
+    func handleURL(_ url: URL) {
+        guard awaitingAuthorization, let remote,
+              url.scheme == Self.redirect.scheme, url.host == Self.redirect.host,
+              url.path == Self.redirect.path else { return }
+        awaitingAuthorization = false
+        let values = remote.authorizationParameters(from: url)
+        guard let token = values?[SPTAppRemoteAccessTokenKey], !token.isEmpty else {
+            disconnect()
+            message = "Spotify authorization failed. Check the registered app and redirect URI."
+            return
+        }
+        // Keep credentials only in the SDK instance for this foreground session.
+        remote.connectionParameters.accessToken = token
+        if UIApplication.shared.applicationState == .active { connectIfReady() }
+    }
+
+    func phaseChanged(_ phase: ScenePhase) {
+        guard let remote, wantsConnection else { return }
+        if phase == .active {
+            connectIfReady()
+        } else if phase == .background && remote.isConnected {
+            remote.disconnect()
+            state = nil
+            connected = false
+        }
+    }
+
+    private func connectIfReady() {
+        guard let remote, wantsConnection, !awaitingAuthorization, !connecting,
+              !remote.isConnected, remote.connectionParameters.accessToken != nil else { return }
+        connecting = true
+        busy = true
+        remote.connect()
+        startTimeout(remote)
+    }
+
+    private func startTimeout(_ instance: SPTAppRemote) {
+        timeout?.cancel()
+        timeout = Task { [weak self, weak instance] in
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            guard !Task.isCancelled, let self, let instance, self.remote === instance, self.busy else { return }
+            self.disconnect()
+            self.message = "Spotify connection timed out. Try again."
+        }
+    }
+
+    func appRemoteDidEstablishConnection(_ appRemote: SPTAppRemote) {
+        guard remote === appRemote else { return }
+        timeout?.cancel()
+        connecting = false
+        busy = false
+        connected = true
+        message = nil
+        appRemote.playerAPI?.delegate = self
+        appRemote.playerAPI?.subscribe(toPlayerState: { [weak self] _, error in
+            if error != nil { Task { @MainActor in self?.message = "Spotify player state is unavailable." } }
+        })
+    }
+
+    func appRemote(_ appRemote: SPTAppRemote, didFailConnectionAttemptWithError error: Error?) {
+        guard remote === appRemote else { return }
+        disconnect()
+        message = "Spotify connection failed. Check your Client ID and registered bundle identifier."
+    }
+
+    func appRemote(_ appRemote: SPTAppRemote, didDisconnectWithError error: Error?) {
+        guard remote === appRemote else { return }
+        connecting = false
+        connected = false
+        busy = false
+        state = nil
+        if error != nil { message = "Spotify controller disconnected." }
+    }
+
+    func playerStateDidChange(_ playerState: SPTAppRemotePlayerState) {
+        guard connected else { return }
+        state = playerState
+    }
+
+    private func callback(_ result: Any?, _ error: Error?) {
+        if error != nil { message = "Spotify rejected the playback action." }
+    }
+
+    func toggle() {
+        guard let state, let player = remote?.playerAPI else { return }
+        if state.isPaused { player.resume(callback) } else { player.pause(callback) }
+    }
+    func previous() {
+        guard state?.playbackRestrictions.canSkipPrevious == true else { return }
+        remote?.playerAPI?.skip(toPrevious: callback)
+    }
+    func next() {
+        guard state?.playbackRestrictions.canSkipNext == true else { return }
+        remote?.playerAPI?.skip(toNext: callback)
+    }
+
+    func disconnect() {
+        wantsConnection = false
+        awaitingAuthorization = false
+        connecting = false
+        timeout?.cancel()
+        timeout = nil
+        let previous = remote
+        remote = nil
+        previous?.playerAPI?.delegate = nil
+        previous?.delegate = nil
+        previous?.disconnect()
+        previous?.connectionParameters.accessToken = nil
+        busy = false
+        connected = false
+        state = nil
+    }
+}
+
+struct SpotifyRemoteControls: View {
+    let link: ServiceLink
+    @ObservedObject var remote: SpotifyRemoteModel
+    let pauseNative: () -> Void
+    @AppStorage("sonora.spotify.clientID") private var clientID = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Divider()
+            Text("Spotify App Remote").font(.headline)
+            Text("Play with the installed Spotify app. A registered Client ID is required. Spotify handles audio, subscriptions and restrictions.")
+                .font(.footnote).foregroundStyle(.secondary)
+            if remote.connected {
+                if let state = remote.state {
+                    Text(state.track.name).font(.title3.weight(.semibold))
+                    Text(state.track.artist.name).foregroundStyle(.secondary)
+                    let duration = Double(state.track.duration)
+                    if duration > 0 {
+                        ProgressView(value: min(1,max(0,Double(state.playbackPosition)/duration)))
+                            .accessibilityLabel("Spotify playback position")
+                    }
+                    HStack {
+                        Spacer()
+                        Button { remote.previous() } label: { SonoraIcon(name: "skip-back", size: 24) }
+                            .disabled(!state.playbackRestrictions.canSkipPrevious).accessibilityLabel("Previous")
+                        Spacer()
+                        Button { remote.toggle() } label: {
+                            SonoraIcon(name: state.isPaused ? "play-filled" : "pause-filled", size: 30)
+                                .frame(width: 56,height: 48).sonoraGlass(radius: 24, interactive: true)
+                        }.accessibilityLabel(state.isPaused ? "Play" : "Pause")
+                        Spacer()
+                        Button { remote.next() } label: { SonoraIcon(name: "skip-forward", size: 24) }
+                            .disabled(!state.playbackRestrictions.canSkipNext).accessibilityLabel("Next")
+                        Spacer()
+                    }.buttonStyle(.plain)
+                }
+                Button("Disconnect controller") { remote.disconnect() }
+            } else {
+                TextField("Spotify Client ID", text: $clientID).textFieldStyle(.roundedBorder)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled().disabled(remote.busy)
+                Text("Redirect URI: sonora-mobile://spotify-callback").font(.caption).textSelection(.enabled)
+                Button(remote.busy ? "Connecting…" : "Connect and play on Spotify") {
+                    remote.authorize(clientID: clientID.trimmingCharacters(in: .whitespacesAndNewlines), link: link, pauseNative: pauseNative)
+                }.buttonStyle(.borderedProminent).disabled(remote.busy || clientID.count != 32)
+                if remote.busy { Button("Cancel") { remote.disconnect() } }
+            }
+            if let message = remote.message { Text(message).foregroundStyle(.secondary).font(.caption) }
+        }
+    }
+}

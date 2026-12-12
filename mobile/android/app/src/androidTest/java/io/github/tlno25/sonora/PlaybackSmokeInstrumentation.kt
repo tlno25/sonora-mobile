@@ -71,6 +71,12 @@ class PlaybackSmokeInstrumentation : Instrumentation() {
     }
 
     private fun playbackSmoke() {
+        val color = byteArrayOf(40, 180.toByte(), 220.toByte(), 255.toByte())
+        val pixels = ByteArray(64 * 64 * 4) { i -> color[i % 4] }
+        val colors = checkNotNull(io.github.tlno25.sonora.core.artworkTheme(pixels))
+        check(colors.dark.accent != colors.light.accent)
+        val link = io.github.tlno25.sonora.core.parseServiceLink("spotify:track:0123456789012345678901")
+        check(link.provider == io.github.tlno25.sonora.core.PublicProvider.SPOTIFY)
         val context = targetContext
         val directory = context.filesDir.absolutePath
         val wave = File(context.cacheDir, "ci-tone.wav")

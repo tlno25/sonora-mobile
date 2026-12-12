@@ -1,5 +1,8 @@
 package io.github.tlno25.sonora
 
+import android.graphics.Bitmap
+import io.github.tlno25.sonora.core.ArtworkTheme
+import io.github.tlno25.sonora.core.artworkTheme
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.size
@@ -42,9 +45,41 @@ private val light = lightColorScheme(
 private val inter = FontFamily(Font(R.font.sonora_inter_regular), Font(R.font.sonora_inter_medium, FontWeight.Medium),
     Font(R.font.sonora_inter_semibold, FontWeight.SemiBold), Font(R.font.sonora_inter_bold, FontWeight.Bold))
 
-@Composable internal fun SonoraTheme(appearance: String = "System", content: @Composable () -> Unit) {
+internal fun coverTheme(bitmap: Bitmap?): ArtworkTheme? {
+    bitmap ?: return null
+    val small = Bitmap.createScaledBitmap(bitmap, 64, 64, true)
+    try {
+        val pixels = IntArray(4096)
+        small.getPixels(pixels, 0, 64, 0, 0, 64, 64)
+        val bytes = ByteArray(4096 * 4)
+        for ((index, pixel) in pixels.withIndex()) {
+            bytes[index*4] = (pixel shr 16).toByte()
+            bytes[index*4+1] = (pixel shr 8).toByte()
+            bytes[index*4+2] = pixel.toByte()
+            bytes[index*4+3] = (pixel ushr 24).toByte()
+        }
+        return artworkTheme(bytes)
+    } finally { if (small !== bitmap) small.recycle() }
+}
+
+@Composable internal fun SonoraTheme(appearance: String = "System", artwork: ArtworkTheme? = null, content: @Composable () -> Unit) {
     val t = Typography()
-    MaterialTheme(colorScheme = if (appearance == "Dark" || (appearance != "Light" && isSystemInDarkTheme())) dark else light,
+    val night = appearance == "Dark" || (appearance != "Light" && isSystemInDarkTheme())
+    val base = if (night) dark else light
+    val adaptive = artwork?.let { if (night) it.dark else it.light }
+    fun rgb(value: UInt) = Color(value.toLong() or 0xFF000000L)
+    val colors = adaptive?.let { c ->
+        base.copy(primary = rgb(c.accent), onPrimary = rgb(c.onAccent),
+            background = rgb(c.background), onBackground = rgb(c.foreground),
+            surface = rgb(c.surface), onSurface = rgb(c.foreground),
+            secondary = rgb(c.muted), surfaceVariant = rgb(c.selected),
+            onSurfaceVariant = rgb(c.muted), outline = rgb(c.border), outlineVariant = rgb(c.border),
+            surfaceContainerLowest = rgb(c.sidebar), surfaceContainerLow = rgb(c.background),
+            surfaceContainer = rgb(c.surface), surfaceContainerHigh = rgb(c.selected),
+            surfaceContainerHighest = rgb(c.selected), secondaryContainer = rgb(c.selected),
+            onSecondaryContainer = rgb(c.foreground))
+    } ?: base
+    MaterialTheme(colorScheme = colors,
         shapes = Shapes(extraSmall = RoundedCornerShape(4.dp), small = RoundedCornerShape(6.dp),
             medium = RoundedCornerShape(8.dp), large = RoundedCornerShape(12.dp), extraLarge = RoundedCornerShape(16.dp)),
         typography = Typography(

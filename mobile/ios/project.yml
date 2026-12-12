@@ -7,6 +7,10 @@ settings:
     SWIFT_VERSION: '5.0'
     TARGETED_DEVICE_FAMILY: '1,2'
     CODE_SIGNING_ALLOWED: NO
+packages:
+  SpotifyiOS:
+    url: https://github.com/spotify/ios-sdk
+    exactVersion: '5.0.1'
 targets:
   SonoraMobile:
     type: application
@@ -18,6 +22,7 @@ targets:
     dependencies:
       - framework: Generated/SonoraCore.xcframework
         embed: false
+      - package: SpotifyiOS
       - sdk: Security.framework
       - sdk: SystemConfiguration.framework
     settings:

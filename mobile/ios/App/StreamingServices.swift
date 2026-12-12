@@ -6,6 +6,8 @@ struct StreamingServices: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var phase
     let pauseNative: () -> Void
+    @ObservedObject var spotify: SpotifyRemoteModel
+    @State private var preview = false
     @State private var input = ""
     @State private var query = ""
     @State private var apiKey = ""
@@ -21,11 +23,20 @@ struct StreamingServices: View {
                     VStack(alignment: .leading, spacing: 16) {
                         Text(link.title).font(.title2.bold())
                         if !link.subtitle.isEmpty { Text(link.subtitle).foregroundStyle(.secondary) }
-                        if phase == .active {
-                            EmbeddedService(link: link).id(link.embedUrl)
-                                .frame(height: link.provider == .youtube ? 260 : 380)
-                        } else {
-                            Text("Playback is stopped while this screen is inactive.")
+                        if link.provider == .youtube || preview {
+                            if phase == .active {
+                                EmbeddedService(link: link).id(link.embedUrl)
+                                    .frame(height: link.provider == .youtube ? 260 : 380)
+                            } else {
+                                Text("Playback is stopped while this screen is inactive.")
+                            }
+                        }
+                        if link.provider == .spotify {
+                            Button(preview ? "Close preview" : "Open Spotify embed") { preview.toggle() }
+                                .disabled(spotify.connected || spotify.busy)
+                            if !preview {
+                                SpotifyRemoteControls(link: link, remote: spotify, pauseNative: pauseNative)
+                            }
                         }
                         Button("Open in official app or browser") {
                             if let url = URL(string: link.canonicalUrl) { openURL(url) }
@@ -35,7 +46,7 @@ struct StreamingServices: View {
                     }.padding()
                 }
                 .navigationTitle("Now playing")
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Back") { selected = nil } } }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Back") { spotify.disconnect(); preview = false; selected = nil } } }
             } else {
                 List {
                     Section("YouTube / YouTube Music · Spotify") {
@@ -74,7 +85,8 @@ struct StreamingServices: View {
                 }.navigationTitle("Streaming services")
             }
         }
-        .safeAreaInset(edge: .bottom) { Button("Done") { dismiss() }.padding(12) }
+        .safeAreaInset(edge: .bottom) { Button("Done") { spotify.disconnect(); dismiss() }.padding(12) }
+        .onDisappear { spotify.disconnect() }
     }
 
     private func browse(host: String, path: String, queryName: String) {

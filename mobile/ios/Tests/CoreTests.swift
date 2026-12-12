@@ -103,4 +103,19 @@ final class CoreTests: XCTestCase {
         try savePlaybackSnapshot(directory: directory.path, snapshot: nil)
         XCTAssertNil(try loadPlaybackSnapshot(directory: directory.path))
     }
+
+    func testAdaptiveArtworkPaletteAndServiceLinks() throws {
+        var data = Data()
+        for _ in 0..<4096 { data.append(contentsOf: [40,180,220,255]) }
+        let theme = try XCTUnwrap(artworkTheme(rgba: data))
+        XCTAssertNotEqual(theme.dark.accent, theme.light.accent)
+        XCTAssertNotEqual(theme.dark.background, theme.light.background)
+        let spotify = try parseServiceLink(input: "spotify:track:0123456789012345678901")
+        XCTAssertEqual(spotify.provider, .spotify)
+        XCTAssertEqual(spotify.id, "0123456789012345678901")
+        let youtube = try parseServiceLink(input: "https://youtu.be/dQw4w9WgXcQ?si=test")
+        XCTAssertEqual(youtube.provider, .youtube)
+        XCTAssertFalse(youtube.embedUrl.contains("si="))
+        XCTAssertThrowsError(try parseServiceLink(input: "https://youtube.com.invalid/watch?v=dQw4w9WgXcQ"))
+    }
 }

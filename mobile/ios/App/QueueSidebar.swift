@@ -5,7 +5,8 @@ struct QueueSidebar: View {
     var onClose: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @State private var confirmClear = false
-    private var palette: SonoraPalette { SonoraPalette(dark: colorScheme == .dark) }
+    @Environment(\.sonoraArtworkColors) private var colors
+    private var palette: SonoraPalette { SonoraPalette(dark: colorScheme == .dark, adaptive: colors) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {

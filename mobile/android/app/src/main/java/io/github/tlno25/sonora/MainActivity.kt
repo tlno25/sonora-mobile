@@ -59,10 +59,13 @@ class MainActivity : ComponentActivity() {
     private var connectionError by mutableStateOf<String?>(null)
     private var connected by mutableStateOf(false)
     private var appearance by mutableStateOf("System")
+    private var adaptiveTheme by mutableStateOf(false)
+    private var currentTheme by mutableStateOf<io.github.tlno25.sonora.core.ArtworkTheme?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         appearance = getPreferences(MODE_PRIVATE).getString("appearance", "System") ?: "System"
+        adaptiveTheme = getPreferences(MODE_PRIVATE).getBoolean("adaptiveTheme", false)
         controllerFuture = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java))).buildAsync()
         controllerFuture.addListener({
             try {
@@ -71,7 +74,7 @@ class MainActivity : ComponentActivity() {
             } catch (e: Exception) { connectionError = e.localizedMessage ?: "Playback service unavailable" }
         }, ContextCompat.getMainExecutor(this))
         setContent {
-            SonoraTheme(appearance) {
+            SonoraTheme(appearance, currentTheme.takeIf { adaptiveTheme }) {
                 if (connected) Library()
                 else Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
                     connectionError?.let { Text(it) } ?: CircularProgressIndicator()
@@ -184,6 +187,10 @@ class MainActivity : ComponentActivity() {
                 artwork = result.second
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { /* Missing metadata must not prevent playback. */ }
+        }
+        LaunchedEffect(artwork, adaptiveTheme) {
+            val cover = artwork
+            currentTheme = if (adaptiveTheme && cover != null) withContext(Dispatchers.Default) { coverTheme(cover) } else null
         }
         val openLyrics = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             val id = lyricTarget
@@ -617,6 +624,13 @@ class MainActivity : ComponentActivity() {
                         for (mode in listOf("System","Light","Dark")) FilterChip(selected = appearance == mode,
                             onClick = { appearance = mode; getPreferences(MODE_PRIVATE).edit().putString("appearance", mode).apply() },
                             label = { Text(mode) })
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Text("Adaptive artwork theme", modifier = Modifier.weight(1f))
+                        Switch(checked = adaptiveTheme, onCheckedChange = {
+                            adaptiveTheme = it
+                            getPreferences(MODE_PRIVATE).edit().putBoolean("adaptiveTheme", it).apply()
+                        })
                     }
                     Text("Sources", style = MaterialTheme.typography.titleMedium)
                     TextButton(onClick = { showSettings = false; showRemote = true }) { Text("Music servers") }

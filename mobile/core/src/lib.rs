@@ -1,3 +1,4 @@
+mod adaptive_theme;
 mod recents;
 mod service_links;
 mod favorites;
