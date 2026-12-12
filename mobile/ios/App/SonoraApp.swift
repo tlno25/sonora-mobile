@@ -19,6 +19,12 @@ struct PlaybackEntry {
     let duration: Double
     let url: URL
     let remote: Bool
+    let remoteSource: RemoteSource?
+
+    struct RemoteSource {
+        let session: SubsonicSession
+        let track: RemoteTrack
+    }
 
     init(local track: LocalTrack) {
         id = track.id
@@ -28,9 +34,10 @@ struct PlaybackEntry {
         duration = Double(track.durationMs) / 1000
         url = URL(fileURLWithPath: track.path)
         remote = false
+        remoteSource = nil
     }
 
-    init(remote track: RemoteTrack, url: URL) {
+    init(remote track: RemoteTrack, url: URL, session: SubsonicSession) {
         id = "remote:" + UUID().uuidString
         title = track.title
         artist = track.artist
@@ -38,6 +45,7 @@ struct PlaybackEntry {
         duration = Double(track.durationMs) / 1000
         self.url = url
         remote = true
+        remoteSource = RemoteSource(session: session, track: track)
     }
 }
 
@@ -217,11 +225,16 @@ final class Library: NSObject, ObservableObject {
         detailTask?.cancel()
         details = nil
         artwork = nil
-        guard let directory, let track = current, !track.remote else { return }
+        guard let track = current else { return }
+        let directory = self.directory
         let id = track.id
         detailTask = Task { [weak self] in
-            let result = await Task.detached(priority: .utility) {
-                try? localTrackDetails(directory: directory.path, trackId: id)
+            let result = await Task.detached(priority: .utility) { () -> TrackDetails? in
+                if let source = track.remoteSource {
+                    return try? source.session.trackDetails(track: source.track)
+                }
+                guard let directory else { return nil }
+                return try? localTrackDetails(directory: directory.path, trackId: id)
             }.value
             guard !Task.isCancelled, let self, self.current?.id == id, let result else { return }
             let image = await Task.detached(priority: .utility) { CoverDecoder.decode(Data(result.artwork)) }.value

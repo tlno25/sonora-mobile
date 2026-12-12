@@ -1,6 +1,8 @@
 //! The mobile transport uses the same OpenSubsonic protocol implementation as the desktop.
 //! A session lives in memory only. Never expose credentials or signed URLs in error messages.
 use crate::CoreError;
+use crate::track_details::{LyricLine, TrackDetails, MAX_ARTWORK, MAX_LYRICS, parse_lrc};
+use opensubsonic::data::StructuredLyrics;
 use opensubsonic::{Auth, Client, Search3Options, StreamOptions};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -14,6 +16,7 @@ pub struct RemoteTrack {
     pub artist: String,
     pub album: String,
     pub duration_ms: u64,
+    pub cover_id: Option<String>,
 }
 
 #[derive(uniffi::Object)]
@@ -41,20 +44,24 @@ fn runtime() -> Result<&'static Runtime, CoreError> {
         .as_ref().map_err(|_| network("Unable to initialize the network runtime."))
 }
 
-fn protocol_client(server: &str, username: String, password: String) -> Result<Client, CoreError> {
+fn secure_http() -> Result<reqwest::Client, CoreError> {
     // Use public WebPKI roots instead of depending on an Android Java TLS verifier from Rust.
     // Keep verification enabled and refuse cross-origin and insecure redirects.
     let _ = rustls::crypto::ring::default_provider().install_default();
     let tls = rustls::ClientConfig::builder()
         .with_root_certificates(rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()))
         .with_no_client_auth();
-    let http = reqwest::Client::builder()
+    reqwest::Client::builder()
         .tls_backend_preconfigured(tls)
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .referer(false)
         .timeout(Duration::from_secs(15))
-        .build().map_err(|_| network("Unable to initialize secure networking."))?;
+        .build().map_err(|_| network("Unable to initialize secure networking."))
+}
+
+fn protocol_client(server: &str, username: String, password: String) -> Result<Client, CoreError> {
+    let http = secure_http()?;
     Client::new(server, Auth::token(username, password))
         .map(|client| client.with_client_name("sonora-mobile").with_http_client(http))
         .map_err(|_| network("Invalid server address."))
@@ -87,7 +94,33 @@ impl SubsonicSession {
             artist: song.artist.unwrap_or_default(),
             album: song.album.unwrap_or_default(),
             duration_ms: (song.duration.unwrap_or(0).max(0) as u64).saturating_mul(1000),
+            cover_id: song.cover_art,
         }).collect())
+    }
+
+    /// Read server-owned metadata for the selected track only. Missing metadata
+    /// must not interrupt audio playback; never send credentials to third-party lyric services.
+    pub fn track_details(&self, track: RemoteTrack) -> Result<TrackDetails, CoreError> {
+        runtime()?.block_on(async {
+            let artwork = match track.cover_id.as_deref() {
+                Some(id) if !id.is_empty() => self.cover(id).await.unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            let mut synced = Vec::new();
+            let mut plain = String::new();
+            if let Ok(list) = self.client.get_lyrics_by_song_id(&track.id, Some(false)).await {
+                (synced, plain) = select_lyrics(list.structured_lyrics);
+            }
+            if synced.is_empty() && plain.is_empty() {
+                if let Ok(legacy) = self.client.get_lyrics(Some(&track.artist), Some(&track.title)).await {
+                    if let Some(raw) = legacy.value.filter(|raw| raw.len() <= MAX_LYRICS) {
+                        synced = parse_lrc(&raw);
+                        if synced.is_empty() { plain = raw.trim().to_owned(); }
+                    }
+                }
+            }
+            Ok(TrackDetails { artwork, synced, plain })
+        })
     }
 
     /// The stream URL contains a request signature. Keep it in the native player only.
@@ -99,9 +132,73 @@ impl SubsonicSession {
     }
 }
 
+impl SubsonicSession {
+    async fn cover(&self, id: &str) -> Option<Vec<u8>> {
+        let url = self.client.cover_art_url(id, Some(768)).ok()?;
+        let mut response = secure_http().ok()?.get(url).send().await.ok()?.error_for_status().ok()?;
+        if response.content_length().is_some_and(|length| length > MAX_ARTWORK as u64) { return None; }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if chunk.len() > MAX_ARTWORK.saturating_sub(bytes.len()) { return None; }
+            bytes.extend_from_slice(&chunk);
+        }
+        Some(bytes)
+    }
+}
+
+// Prefer synchronized main lyrics, then plain main lyrics. As in upstream,
+// a positive server offset advances the displayed lyrics.
+fn select_lyrics(entries: Vec<StructuredLyrics>) -> (Vec<LyricLine>, String) {
+    let mut plain = String::new();
+    for entry in entries.into_iter().filter(|entry| matches!(entry.kind.as_deref(), None | Some("main"))) {
+        let offset = entry.offset.filter(|value| value.is_finite()).unwrap_or(0.);
+        let mut bytes = 0;
+        let lines = entry.line.into_iter().filter(|line| !line.value.trim().is_empty() && line.value.len() <= 4096)
+            .take(10_000).take_while(|line| {
+                bytes += line.value.len() + 1;
+                bytes <= MAX_LYRICS
+            }).collect::<Vec<_>>();
+        if entry.synced {
+            let mut timed = lines.iter().filter_map(|line| {
+                let start = line.start?;
+                if !start.is_finite() { return None; }
+                let start_ms = (start - offset).max(0.) as u64;
+                Some(LyricLine { start_ms, text: line.value.trim().to_owned() })
+            }).collect::<Vec<_>>();
+            timed.sort_by_key(|line| line.start_ms);
+            timed.dedup();
+            if !timed.is_empty() { return (timed, String::new()); }
+        }
+        if plain.is_empty() {
+            plain = lines.iter().map(|line| line.value.trim()).collect::<Vec<_>>().join("\n");
+        }
+    }
+    (Vec::new(), plain)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn structured_lyrics_select_main_and_apply_offset() {
+        use opensubsonic::data::Line;
+        let sheet = |kind: &str, synced: bool, lines: Vec<Line>| StructuredLyrics {
+            lang: "eng".into(), synced, line: lines, display_artist: None,
+            display_title: None, offset: Some(250.), kind: Some(kind.into()),
+            agents: None, cue_line: None,
+        };
+        let line = |value: &str, start| Line { value: value.into(), start };
+        let (timed, plain) = select_lyrics(vec![
+            sheet("translation", true, vec![line("Translation", Some(100.))]),
+            sheet("main", false, vec![line("Plain", None)]),
+            sheet("main", true, vec![line("Later", Some(3000.)), line("First", Some(100.))]),
+        ]);
+        assert_eq!(timed, vec![LyricLine { start_ms: 0, text: "First".into() },
+            LyricLine { start_ms: 2750, text: "Later".into() }]);
+        assert!(plain.is_empty());
+        assert_eq!(select_lyrics(vec![sheet("main", false, vec![line("Plain", None)])]).1, "Plain");
+    }
 
     #[test]
     fn address_validation() {
@@ -156,6 +253,57 @@ mod tests {
         assert_eq!(result[0].id, "music");
         assert_eq!(result[0].duration_ms, 12_000);
         assert_eq!(result[0].artist, "Artist");
+    }
+
+    #[test]
+    fn metadata_falls_back_to_legacy_lrc() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            for (endpoint, body) in [
+                ("getLyricsBySongId", r#"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":0,"message":"Not supported"}}}"#),
+                ("getLyrics", r#"{"subsonic-response":{"status":"ok","version":"1.16.1","lyrics":{"value":"[00:01.50]Test"}}}"#),
+            ] {
+                let start = std::time::Instant::now();
+                let mut socket = loop {
+                    match listener.accept() {
+                        Ok((socket, _)) => break socket,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+                            && start.elapsed() < Duration::from_secs(5) =>
+                                std::thread::sleep(Duration::from_millis(10)),
+                        Err(error) => panic!("mock server: {error}"),
+                    }
+                };
+                socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                socket.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                assert!(request.contains(&format!("/rest/{endpoint}")));
+                assert!(!request.contains("private-secret"));
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" { break; }
+                }
+                drop(reader);
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+            }
+        });
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = Client::new(&format!("http://{address}"), Auth::token("user", "private-secret")).unwrap()
+            .with_http_client(reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap());
+        let details = SubsonicSession { client }.track_details(RemoteTrack {
+            id: "track".into(), title: "Song".into(), artist: "Artist".into(), album: "Album".into(),
+            duration_ms: 2000, cover_id: None,
+        }).unwrap();
+        server.join().unwrap();
+        assert_eq!(details.synced, vec![LyricLine { start_ms: 1500, text: "Test".into() }]);
+        assert!(details.plain.is_empty());
+        assert!(details.artwork.is_empty());
     }
 
     #[test]

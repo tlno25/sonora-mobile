@@ -99,7 +99,7 @@ class MainActivity : ComponentActivity() {
         val scope = rememberCoroutineScope()
         var tracks by remember { mutableStateOf<List<LocalTrack>>(emptyList()) }
         var playlists by remember { mutableStateOf<List<LocalPlaylist>>(emptyList()) }
-        val remote = remember { RemoteLibrary() }
+        val remote = remember { RemoteLibrary.shared(applicationContext) }
         var showRemote by remember { mutableStateOf(false) }
         var filter by remember { mutableStateOf("") }
         var selectedPlaylist by remember { mutableStateOf<String?>(null) }
@@ -127,17 +127,16 @@ class MainActivity : ComponentActivity() {
             details = null
             artwork = null
             val id = current?.mediaId ?: return@LaunchedEffect
-            if (!id.startsWith("remote:")) {
-                try {
-                    val result = withContext(Dispatchers.IO) {
-                        val data = localTrackDetails(filesDir.absolutePath, id)
-                        data to decodeCover(data.artwork)
-                    }
-                    details = result.first
-                    artwork = result.second
-                } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { /* Missing metadata must not prevent playback. */ }
-            }
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val data = if (id.startsWith("remote:")) RemotePlaybackRegistry.details(id)
+                        else localTrackDetails(filesDir.absolutePath, id)
+                    data to data?.let { decodeCover(it.artwork) }
+                }
+                details = result.first
+                artwork = result.second
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* Missing metadata must not prevent playback. */ }
         }
         val openLyrics = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             val id = lyricTarget

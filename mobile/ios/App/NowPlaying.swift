@@ -160,7 +160,7 @@ struct NowPlayingView: View {
         } else if let plain = library.details?.plain, !plain.isEmpty {
             ScrollView { Text(plain).frame(maxWidth: .infinity, alignment: .leading) }.frame(height: 280)
         } else {
-            ContentUnavailableView("No lyrics", systemImage: "quote.bubble", description: Text("Import a UTF-8 LRC or text file for a local song."))
+            ContentUnavailableView("No lyrics", systemImage: "quote.bubble", description: Text(library.current?.remote == true ? "The server has not supplied lyrics for this song." : "Import a UTF-8 LRC or text file for a local song."))
                 .frame(minHeight: 220)
         }
     }

@@ -1,6 +1,7 @@
 package io.github.tlno25.sonora
 
 import android.net.Uri
+import android.content.Context
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -13,6 +14,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import io.github.tlno25.sonora.core.RemoteTrack
 import io.github.tlno25.sonora.core.SubsonicSession
+import io.github.tlno25.sonora.core.TrackDetails
 import io.github.tlno25.sonora.core.connectSubsonic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -20,18 +22,32 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
-/** Maps opaque queue IDs to signed stream URLs within the app process only. */
+/** Maps opaque queue IDs to signed URLs and metadata within the app process only. */
 internal object RemotePlaybackRegistry {
-    private var sources: Map<String, Uri> = emptyMap()
-    @Synchronized fun install(entries: Map<String, Uri>) { sources = entries.toMap() }
-    @Synchronized fun resolve(id: String): Uri? = sources[id]
+    data class Source(val uri: Uri, val session: SubsonicSession, val track: RemoteTrack) {
+        override fun toString() = "Source([redacted])"
+    }
+    private var sources: Map<String, Source> = emptyMap()
+    @Synchronized fun install(entries: Map<String, Source>) { sources = entries.toMap() }
+    @Synchronized fun resolve(id: String): Uri? = sources[id]?.uri
+    @Synchronized private fun source(id: String) = sources[id]
+    fun details(id: String): TrackDetails? = source(id)?.let { it.session.trackDetails(it.track) }
     @Synchronized fun clear() { sources = emptyMap() }
 }
 
-internal class RemoteLibrary {
+internal class RemoteLibrary private constructor(context: Context) {
+    companion object {
+        private var instance: RemoteLibrary? = null
+        @Synchronized fun shared(context: Context): RemoteLibrary =
+            instance ?: RemoteLibrary(context.applicationContext).also { instance = it }
+    }
+    private val store = ServerCredentialStore(context)
     var server by mutableStateOf("")
     var username by mutableStateOf("")
     var password by mutableStateOf("")
+    var rememberAccount by mutableStateOf(false)
+    var savedAccount by mutableStateOf(store.hasSaved())
+        private set
     var query by mutableStateOf("")
     var session by mutableStateOf<SubsonicSession?>(null)
     var tracks by mutableStateOf<List<RemoteTrack>>(emptyList())
@@ -39,11 +55,36 @@ internal class RemoteLibrary {
     var error by mutableStateOf<String?>(null)
 
     suspend fun connect() {
-        val address = server
-        val user = username
-        val secret = password
+        val credentials = ServerCredentials(server.trim(), username, password)
+        val remember = rememberAccount
         password = ""
-        session = withContext(Dispatchers.IO) { connectSubsonic(address, user, secret) }
+        val active = withContext(Dispatchers.IO) {
+            connectSubsonic(credentials.server, credentials.username, credentials.password)
+        }
+        session = active
+        try {
+            withContext(Dispatchers.IO) {
+                if (remember) store.save(credentials) else store.forget()
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { error = "Connected, but the saved account could not be updated." }
+        savedAccount = store.hasSaved()
+    }
+
+    suspend fun reconnect() {
+        val credentials = withContext(Dispatchers.IO) { store.read() } ?: throw IllegalStateException("No saved account")
+        server = credentials.server
+        username = credentials.username
+        rememberAccount = true
+        session = withContext(Dispatchers.IO) {
+            connectSubsonic(credentials.server, credentials.username, credentials.password)
+        }
+    }
+
+    suspend fun forgetSaved() {
+        withContext(Dispatchers.IO) { store.forget() }
+        savedAccount = false
+        rememberAccount = false
     }
 
     suspend fun search() {
@@ -63,7 +104,7 @@ internal class RemoteLibrary {
                 val item = MediaItem.Builder().setMediaId(id)
                     .setMediaMetadata(MediaMetadata.Builder().setTitle(track.title)
                         .setArtist(track.artist).setAlbumTitle(track.album).build()).build()
-                item to uri
+                item to RemotePlaybackRegistry.Source(uri, active, track)
             }
         }
         RemotePlaybackRegistry.install(entries.associate { it.first.mediaId to it.second })
@@ -99,16 +140,27 @@ internal fun RemoteLibraryDialog(model: RemoteLibrary, onClose: () -> Unit,
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (model.session == null) {
-                    Text("Connect to your own HTTPS music server. Credentials are kept in memory for this session only.")
+                    Text("Connect to your own HTTPS music server.")
+                    if (model.savedAccount) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            TextButton(enabled = !model.busy, onClick = { run { model.reconnect() } }) { Text("Reconnect saved") }
+                            TextButton(enabled = !model.busy, onClick = { run { model.forgetSaved() } }) { Text("Forget") }
+                        }
+                    }
                     OutlinedTextField(model.server, { model.server = it }, enabled = !model.busy,
                         singleLine = true, label = { Text("https://server.example") })
                     OutlinedTextField(model.username, { model.username = it }, enabled = !model.busy,
                         singleLine = true, label = { Text("Username") })
                     OutlinedTextField(model.password, { model.password = it }, enabled = !model.busy,
                         singleLine = true, visualTransformation = PasswordVisualTransformation(), label = { Text("Password") })
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(checked = model.rememberAccount, onCheckedChange = { model.rememberAccount = it }, enabled = !model.busy)
+                        Text("Remember account on this device")
+                    }
                     Button(enabled = !model.busy && model.server.isNotBlank() && model.username.isNotBlank() && model.password.isNotEmpty(),
                         onClick = { run { model.connect() } }) { Text("Connect") }
                 } else {
+                    if (model.savedAccount) TextButton(enabled = !model.busy, onClick = { run { model.forgetSaved() } }) { Text("Forget saved account") }
                     OutlinedTextField(model.query, { model.query = it }, enabled = !model.busy,
                         singleLine = true, label = { Text("Search server") })
                     Button(enabled = !model.busy && model.query.isNotBlank(), onClick = { run { model.search() } }) { Text("Search") }

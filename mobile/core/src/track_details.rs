@@ -3,8 +3,8 @@ use crate::CoreError;
 use lofty::{config::ParseOptions, file::TaggedFileExt, picture::PictureType, probe::Probe, tag::ItemKey};
 use std::{fs, io::Read, path::{Path, PathBuf}};
 
-const MAX_LYRICS: usize = 256 * 1024;
-const MAX_ARTWORK: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_LYRICS: usize = 256 * 1024;
+pub(crate) const MAX_ARTWORK: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct LyricLine {
@@ -50,7 +50,7 @@ fn timestamp(tag: &str) -> Option<u64> {
     minutes.checked_mul(60_000)?.checked_add(seconds * 1000 + millis)
 }
 
-fn parse_lrc(raw: &str) -> Vec<LyricLine> {
+pub(crate) fn parse_lrc(raw: &str) -> Vec<LyricLine> {
     let mut lines = Vec::new();
     let mut offset = 0_i64;
     for line in raw.trim_start_matches('\u{feff}').lines() {
