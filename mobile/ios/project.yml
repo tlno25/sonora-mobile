@@ -42,11 +42,23 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: io.github.tlno25.sonora-mobile.tests
+  SonoraMobileUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: SonoraMobile
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.tlno25.sonora-mobile.uitests
+        TEST_TARGET_NAME: SonoraMobile
 schemes:
   SonoraMobile:
     build:
       targets:
         SonoraMobile: all
         SonoraMobileTests: [test]
+        SonoraMobileUITests: [test]
     test:
-      targets: [SonoraMobileTests]
+      targets: [SonoraMobileTests, SonoraMobileUITests]

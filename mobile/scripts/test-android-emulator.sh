@@ -14,3 +14,9 @@ adb shell input keyevent 82
 adb shell am instrument -w -r io.github.tlno25.sonora_mobile.test/io.github.tlno25.sonora.PlaybackSmokeInstrumentation | tee "$RUNNER_TEMP/sonora-android-smoke.log"
 grep -F 'SONORA_PLAYBACK_SMOKE_OK' "$RUNNER_TEMP/sonora-android-smoke.log"
 grep -F 'INSTRUMENTATION_CODE: -1' "$RUNNER_TEMP/sonora-android-smoke.log"
+
+mkdir -p "$RUNNER_TEMP/sonora-android-screenshots"
+for name in home songs now-playing; do
+  adb exec-out run-as io.github.tlno25.sonora_mobile cat "files/ci-screenshots/$name.png" > "$RUNNER_TEMP/sonora-android-screenshots/$name.png"
+  test -s "$RUNNER_TEMP/sonora-android-screenshots/$name.png"
+done

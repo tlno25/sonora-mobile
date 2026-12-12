@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import io.github.tlno25.sonora.core.themePresets
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
@@ -64,9 +66,10 @@ internal fun coverTheme(bitmap: Bitmap?): ArtworkTheme? {
 
 @Composable internal fun SonoraTheme(appearance: String = "System", artwork: ArtworkTheme? = null, content: @Composable () -> Unit) {
     val t = Typography()
-    val night = appearance == "Dark" || (appearance != "Light" && isSystemInDarkTheme())
+    val preset = remember(appearance) { if (appearance.startsWith("preset:")) themePresets().firstOrNull { "preset:" + it.id == appearance } else null }
+    val night = preset?.dark ?: (appearance == "Dark" || (appearance != "Light" && isSystemInDarkTheme()))
     val base = if (night) dark else light
-    val adaptive = artwork?.let { if (night) it.dark else it.light }
+    val adaptive = preset?.colors ?: artwork?.let { if (night) it.dark else it.light }
     fun rgb(value: UInt) = Color(value.toLong() or 0xFF000000L)
     val colors = adaptive?.let { c ->
         base.copy(primary = rgb(c.accent), onPrimary = rgb(c.onAccent),

@@ -26,6 +26,7 @@ import io.github.tlno25.sonora.core.PublicProvider
 import io.github.tlno25.sonora.core.ServiceLink
 import io.github.tlno25.sonora.core.parseServiceLink
 import io.github.tlno25.sonora.core.searchYoutube
+import io.github.tlno25.sonora.core.searchYoutubePlaylists
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -41,6 +42,7 @@ internal fun StreamingServices(lifecycleOwner: LifecycleOwner, onClose: () -> Un
     var results by remember { mutableStateOf<List<ServiceLink>>(emptyList()) }
     var selected by remember { mutableStateOf<ServiceLink?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var searchPlaylists by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     fun external(url: String) {
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
@@ -73,7 +75,7 @@ internal fun StreamingServices(lifecycleOwner: LifecycleOwner, onClose: () -> Un
                     }
                 } else {
                     Text("YouTube / YouTube Music · Spotify", style = MaterialTheme.typography.titleMedium)
-                    OutlinedTextField(input, { input = it }, label = { Text("Paste a video or Spotify link") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(input, { input = it }, label = { Text("Paste a YouTube or Spotify link") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Button(enabled = input.isNotBlank(), onClick = {
                         try { selected = parseServiceLink(input); error = null; onOpenPlayer() }
                         catch (_: Exception) { error = "Enter a valid YouTube or Spotify link." }
@@ -83,12 +85,16 @@ internal fun StreamingServices(lifecycleOwner: LifecycleOwner, onClose: () -> Un
                     OutlinedTextField(key, { key = it }, label = { Text("Your YouTube Data API key (optional)") },
                         singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(query, { query = it }, label = { Text("Search music") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = !searchPlaylists, enabled = !busy, onClick = { searchPlaylists = false }, label = { Text("Videos") })
+                        FilterChip(selected = searchPlaylists, enabled = !busy, onClick = { searchPlaylists = true }, label = { Text("Playlists") })
+                    }
                     Row {
                         Button(enabled = !busy && key.isNotBlank() && query.isNotBlank(), onClick = {
                             busy = true; error = null
-                            val q = query; val secret = key
+                            val q = query; val secret = key; val playlists = searchPlaylists
                             scope.launch {
-                                try { results = withContext(Dispatchers.IO) { searchYoutube(q, secret) } }
+                                try { results = withContext(Dispatchers.IO) { if (playlists) searchYoutubePlaylists(q, secret) else searchYoutube(q, secret) } }
                                 catch (e: CancellationException) { throw e }
                                 catch (_: Exception) { error = "Search failed. Check API key and quota." }
                                 finally { busy = false }

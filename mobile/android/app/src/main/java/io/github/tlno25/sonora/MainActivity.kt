@@ -19,6 +19,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -119,6 +121,8 @@ class MainActivity : ComponentActivity() {
         var showRemote by remember { mutableStateOf(false) }
         var showServices by remember { mutableStateOf(false) }
         var showSettings by remember { mutableStateOf(false) }
+        var showPresets by remember { mutableStateOf(false) }
+        val presets = remember { io.github.tlno25.sonora.core.themePresets() }
         var filter by remember { mutableStateOf("") }
         var selectedPlaylist by remember { mutableStateOf<String?>(null) }
         var newPlaylist by remember { mutableStateOf(false) }
@@ -570,7 +574,7 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                         Column(Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                                Row(Modifier.weight(1f).clickable { expanded = true }, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                Row(Modifier.weight(1f).clickable { expanded = true }.semantics { contentDescription = "Open now playing" }, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     CoverArtwork(artwork, Modifier.size(44.dp))
                                     Column(Modifier.weight(1f)) {
@@ -625,9 +629,12 @@ class MainActivity : ComponentActivity() {
                             onClick = { appearance = mode; getPreferences(MODE_PRIVATE).edit().putString("appearance", mode).apply() },
                             label = { Text(mode) })
                     }
+                    OutlinedButton(onClick = { showPresets = true }) {
+                        Text(presets.firstOrNull { "preset:" + it.id == appearance }?.name ?: "More themes")
+                    }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         Text("Adaptive artwork theme", modifier = Modifier.weight(1f))
-                        Switch(checked = adaptiveTheme, onCheckedChange = {
+                        Switch(checked = adaptiveTheme && !appearance.startsWith("preset:"), enabled = !appearance.startsWith("preset:"), onCheckedChange = {
                             adaptiveTheme = it
                             getPreferences(MODE_PRIVATE).edit().putBoolean("adaptiveTheme", it).apply()
                         })
@@ -637,6 +644,26 @@ class MainActivity : ComponentActivity() {
                     TextButton(onClick = { showSettings = false; showServices = true }) { Text("YouTube / Spotify") }
                 }
             }, confirmButton = { TextButton(onClick = { showSettings = false }) { Text("Done") } })
+        if (showPresets) AlertDialog(onDismissRequest = { showPresets = false }, title = { Text("Sonora themes") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 400.dp)) {
+                    items(presets, key = { it.id }) { preset ->
+                        val chosen = appearance == "preset:" + preset.id
+                        ListItem(headlineContent = { Text(preset.name) }, supportingContent = { Text(preset.author) },
+                            leadingContent = { Surface(color = androidx.compose.ui.graphics.Color(preset.colors.background.toLong() or 0xFF000000L),
+                                shape = MaterialTheme.shapes.small, modifier = Modifier.size(32.dp)) {
+                                Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
+                                    SonoraIcon(R.drawable.sonora_brand, tint = androidx.compose.ui.graphics.Color(preset.colors.accent.toLong() or 0xFF000000L))
+                                }
+                            } }, trailingContent = { RadioButton(selected = chosen, onClick = null) },
+                            modifier = Modifier.clickable {
+                                appearance = "preset:" + preset.id
+                                getPreferences(MODE_PRIVATE).edit().putString("appearance", appearance).apply()
+                                showPresets = false
+                            })
+                    }
+                }
+            }, confirmButton = { TextButton(onClick = { showPresets = false }) { Text("Done") } })
         if (expanded && !showQueue) current?.let { item ->
             NowPlayingDialog(item, artwork, onlineDetails ?: details, position, duration, playing, shuffle, repeat, hasNext,
                 onClose = { expanded = false }, onPlayPause = { togglePlayback() },

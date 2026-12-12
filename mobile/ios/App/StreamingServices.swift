@@ -14,6 +14,7 @@ struct StreamingServices: View {
     @State private var selected: ServiceLink?
     @State private var results: [ServiceLink] = []
     @State private var busy = false
+    @State private var searchPlaylists = false
     @State private var error: String?
 
     var body: some View {
@@ -50,7 +51,7 @@ struct StreamingServices: View {
             } else {
                 List {
                     Section("YouTube / YouTube Music · Spotify") {
-                        TextField("Paste a video or Spotify link", text: $input)
+                        TextField("Paste a YouTube or Spotify link", text: $input)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
                         Button("Open player") {
                             do { selected = try parseServiceLink(input: input); error = nil; pauseNative() }
@@ -60,6 +61,10 @@ struct StreamingServices: View {
                     Section("YouTube search") {
                         SecureField("Your YouTube Data API key (optional)", text: $apiKey)
                         TextField("Search music", text: $query)
+                        Picker("Type", selection: $searchPlaylists) {
+                            Text("Videos").tag(false)
+                            Text("Playlists").tag(true)
+                        }.pickerStyle(.segmented).disabled(busy)
                         Button("Search YouTube") { Task { await search() } }
                             .disabled(busy || apiKey.isEmpty || query.isEmpty)
                         Button("Search YouTube Music in browser") { browse(host: "music.youtube.com", path: "/search", queryName: "q") }.disabled(query.isEmpty)
@@ -100,9 +105,9 @@ struct StreamingServices: View {
         guard !busy else { return }
         busy = true; error = nil
         defer { busy = false }
-        let q = query, key = apiKey
+        let q = query, key = apiKey, playlists = searchPlaylists
         do {
-            results = try await Task.detached { try searchYoutube(query: q, apiKey: key) }.value
+            results = try await Task.detached { try (playlists ? searchYoutubePlaylists(query: q, apiKey: key) : searchYoutube(query: q, apiKey: key)) }.value
         } catch { self.error = "Search failed. Check API key and quota." }
     }
 }

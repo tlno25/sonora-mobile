@@ -3,6 +3,8 @@ import UIKit
 
 /// Neutral palette from crates/ui/src/theme.rs. iOS keeps its native typography
 /// and control materials while sharing Sonora's colors and original Lucide glyphs.
+enum SonoraPresets { static let all = themePresets() }
+
 struct SonoraPalette {
     let dark: Bool
     var adaptive: AdaptiveColors? = nil

@@ -247,9 +247,77 @@ pub fn artwork_theme(rgba:Vec<u8>)->Option<ArtworkTheme> {
     let palette=sampled(&rgba);
     palette.primary.map(|tint| ArtworkTheme {light:colors(tint,false),dark:colors(tint,true)})
 }
+/// Original bundled desktop themes, reduced to the tokens used by both native clients.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ThemePreset {
+    pub id: String,
+    pub name: String,
+    pub author: String,
+    pub dark: bool,
+    pub colors: AdaptiveColors,
+}
+
+const PRESETS: &[(&str,&str)] = &[
+    ("catppuccin/frappe", include_str!("../../../assets/themes/catppuccin/frappe.json")),
+    ("catppuccin/latte", include_str!("../../../assets/themes/catppuccin/latte.json")),
+    ("catppuccin/macchiato", include_str!("../../../assets/themes/catppuccin/macchiato.json")),
+    ("catppuccin/mocha", include_str!("../../../assets/themes/catppuccin/mocha.json")),
+    ("dracula", include_str!("../../../assets/themes/dracula.json")),
+    ("gruvbox/dark-hard", include_str!("../../../assets/themes/gruvbox/dark-hard.json")),
+    ("gruvbox/dark", include_str!("../../../assets/themes/gruvbox/dark.json")),
+    ("gruvbox/light-hard", include_str!("../../../assets/themes/gruvbox/light-hard.json")),
+    ("gruvbox/light", include_str!("../../../assets/themes/gruvbox/light.json")),
+    ("nord", include_str!("../../../assets/themes/nord.json")),
+    ("rose-pine/dawn", include_str!("../../../assets/themes/rose-pine/dawn.json")),
+    ("rose-pine/main", include_str!("../../../assets/themes/rose-pine/main.json")),
+    ("rose-pine/moon", include_str!("../../../assets/themes/rose-pine/moon.json")),
+    ("solarized/dark", include_str!("../../../assets/themes/solarized/dark.json")),
+    ("solarized/light", include_str!("../../../assets/themes/solarized/light.json")),
+];
+
+fn preset_color(theme:&serde_json::Value,key:&str,base:u32)->Option<u32> {
+    let raw=theme[key].as_str()?.strip_prefix('#')?;
+    let value=u32::from_str_radix(raw,16).ok()?;
+    match raw.len() {
+        6=>Some(value),
+        8=>Some(blend(Hsla::hex(base),Hsla::hex(value>>8),(value&255) as f32/255.).packed()),
+        _=>None
+    }
+}
+
+fn parse_preset(id:&str,source:&str)->Option<ThemePreset> {
+    let json:serde_json::Value=serde_json::from_str(source).ok()?;
+    let theme=&json["theme"];
+    let background=preset_color(theme,"background",0)?;
+    let c=|key:&str| preset_color(theme,key,background);
+    let dark=Hsla::hex(background).l<0.5;
+    Some(ThemePreset {
+        id:id.into(),name:json["name"].as_str()?.into(),author:json["author"].as_str().unwrap_or("").into(),dark,
+        colors:AdaptiveColors {
+            background,foreground:c("foreground")?,sidebar:c("sidebar")?,
+            surface:c("secondary")?,muted:c("muted_foreground")?,
+            border:c("border")?,selected:c("table_active")?,accent:c("primary")?,
+            on_accent:c("primary_foreground")?,
+        }
+    })
+}
+
+#[uniffi::export]
+pub fn theme_presets()->Vec<ThemePreset> {
+    PRESETS.iter().filter_map(|(id,source)|parse_preset(id,source)).collect()
+}
+
 #[cfg(test)]
 mod mobile_tests {
     use super::*;
+    #[test]
+    fn all_upstream_presets_are_available() {
+        let presets=theme_presets();
+        assert_eq!(presets.len(), PRESETS.len());
+        assert_eq!(presets.iter().find(|p|p.id=="nord").unwrap().colors.background,0x2e3440);
+        assert!(!presets.iter().find(|p|p.id=="catppuccin/latte").unwrap().dark);
+        assert!(presets.iter().find(|p|p.id=="catppuccin/mocha").unwrap().dark);
+    }
     #[test]
     fn adaptive_colors_keep_text_readable() {
         for rgb in [[255,0,0,255],[0,255,0,255],[0,0,255,255],[40,180,220,255],[180,100,210,255]] {

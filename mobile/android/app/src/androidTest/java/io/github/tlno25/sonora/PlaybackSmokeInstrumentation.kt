@@ -5,6 +5,8 @@ import android.app.Instrumentation
 import android.content.ComponentName
 import android.content.Intent
 import android.os.Bundle
+import android.graphics.Bitmap
+import android.view.accessibility.AccessibilityNodeInfo
 import android.os.SystemClock
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -70,6 +72,36 @@ class PlaybackSmokeInstrumentation : Instrumentation() {
         file.writeBytes(buffer.array())
     }
 
+    private fun findLabel(label: String): AccessibilityNodeInfo? {
+        val root = uiAutomation.rootInActiveWindow ?: return null
+        return root.findAccessibilityNodeInfosByText(label).firstOrNull {
+            it.text?.toString() == label || it.contentDescription?.toString() == label
+        }
+    }
+
+    private fun clickLabel(label: String) {
+        until("visible control: $label") { findLabel(label) != null }
+        var node = findLabel(label)
+        while (node != null) {
+            if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
+            node = node.parent
+        }
+        error("Could not activate $label")
+    }
+
+    private fun capture(name: String) {
+        waitForIdleSync()
+        // Let the final navigation/Compose animation settle before sampling the real surface.
+        SystemClock.sleep(350)
+        val image = checkNotNull(uiAutomation.takeScreenshot()) { "Screenshot unavailable" }
+        val folder = File(targetContext.filesDir, "ci-screenshots").apply { mkdirs() }
+        try {
+            File(folder, "$name.png").outputStream().use { stream ->
+                check(image.compress(Bitmap.CompressFormat.PNG, 100, stream))
+            }
+        } finally { image.recycle() }
+    }
+
     private fun playbackSmoke() {
         val color = byteArrayOf(40, 180.toByte(), 220.toByte(), 255.toByte())
         val pixels = ByteArray(64 * 64 * 4) { i -> color[i % 4] }
@@ -105,6 +137,15 @@ class PlaybackSmokeInstrumentation : Instrumentation() {
                         controller.playbackState == Player.STATE_READY && abs(controller.currentPosition - 2000) < 500
                 }
             }
+            until("home screen") { findLabel("Your music") != null }
+            capture("home")
+            clickLabel("Library")
+            until("songs screen") { uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText("First")?.isNotEmpty() == true }
+            capture("songs")
+            clickLabel("Open now playing")
+            until("expanded player") { findLabel("Now playing") != null }
+            capture("now-playing")
+            clickLabel("Close")
             main {
                 check(!controller.playWhenReady) { "Restore must not autoplay" }
                 check(controller.shuffleModeEnabled)

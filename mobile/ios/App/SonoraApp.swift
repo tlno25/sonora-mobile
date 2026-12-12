@@ -473,7 +473,13 @@ final class Library: NSObject, ObservableObject {
         defer { loading = false; loadingLibrary = false }
         do {
             let folder: URL
-            if let directoryOverride { folder = directoryOverride }
+            var override = directoryOverride
+            #if DEBUG && targetEnvironment(simulator)
+            if override == nil && VisualFixture.enabled {
+                override = try await Task.detached(priority: .utility) { try VisualFixture.make() }.value
+            }
+            #endif
+            if let override { folder = override }
             else {
                 folder = try FileManager.default.url(for: .applicationSupportDirectory,
                     in: .userDomainMask, appropriateFor: nil, create: true)
@@ -785,8 +791,10 @@ struct LibraryView: View {
         return filtered
     }
 
-    private var effectiveDark: Bool { appearance == "Dark" || (appearance != "Light" && colorScheme == .dark) }
+    private var preset: ThemePreset? { SonoraPresets.all.first { "preset:" + $0.id == appearance } }
+    private var effectiveDark: Bool { preset?.dark ?? (appearance == "Dark" || (appearance != "Light" && colorScheme == .dark)) }
     private var artworkColors: AdaptiveColors? {
+        if let preset { return preset.colors }
         guard adaptiveTheme, let theme = library.currentTheme else { return nil }
         return effectiveDark ? theme.dark : theme.light
     }
@@ -1064,8 +1072,9 @@ struct LibraryView: View {
                         Section("Appearance") {
                             Picker("Theme", selection: $appearance) {
                                 ForEach(["System","Light","Dark"], id: \.self) { Text($0).tag($0) }
+                                ForEach(SonoraPresets.all, id: \.id) { item in Text(item.name).tag("preset:" + item.id) }
                             }
-                            Toggle("Adaptive artwork theme", isOn: $adaptiveTheme)
+                            Toggle("Adaptive artwork theme", isOn: $adaptiveTheme).disabled(preset != nil)
                             Text("Liquid Glass on iOS 26 and later").foregroundStyle(.secondary)
                         }
                         Section("Sources") {
@@ -1097,7 +1106,7 @@ struct LibraryView: View {
         }.onOpenURL { spotify.handleURL($0) }
             .onChange(of: scenePhase) { _, phase in spotify.phaseChanged(phase) }
             .environment(\.sonoraArtworkColors, artworkColors)
-            .preferredColorScheme(appearance == "Dark" ? .dark : (appearance == "Light" ? .light : nil))
+            .preferredColorScheme(appearance == "System" ? nil : (effectiveDark ? .dark : .light))
     }
 
     @ViewBuilder private var playerControls: some View {
