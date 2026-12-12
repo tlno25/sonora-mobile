@@ -16,6 +16,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import io.github.tlno25.sonora.core.TrackDetails
@@ -26,18 +28,18 @@ internal fun CoverArtwork(bitmap: Bitmap?, modifier: Modifier = Modifier) {
         if (bitmap != null) Image(bitmap.asImageBitmap(), contentDescription = "Album artwork",
             contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("♪", style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            SonoraIcon(R.drawable.sonora_music, modifier = Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
 
-internal fun decodeCover(bytes: ByteArray): Bitmap? {
+internal fun decodeCover(bytes: ByteArray, maxPixels: Int = 1024): Bitmap? {
     if (bytes.isEmpty()) return null
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
     var sample = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1024) sample *= 2
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxPixels) sample *= 2
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
 }
 
@@ -55,14 +57,18 @@ internal fun NowPlayingDialog(item: MediaItem, artwork: Bitmap?, details: TrackD
     LaunchedEffect(item.mediaId, showLyrics, active) {
         if (showLyrics && active >= 0) listState.animateScrollToItem(active)
     }
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text("Now playing") },
-        text = {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    TransportButton(R.drawable.sonora_chevron_left, "Close", onClick = onClose)
+                    Text("Now playing", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    TransportButton(R.drawable.sonora_list_music, "Queue", onClick = onShowQueue)
+                }
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 if (!showLyrics) {
-                    CoverArtwork(artwork, Modifier.size(220.dp))
+                    CoverArtwork(artwork, Modifier.widthIn(max = 420.dp).fillMaxWidth().aspectRatio(1f))
                 } else if (synced.isNotEmpty()) {
                     LazyColumn(Modifier.fillMaxWidth().height(210.dp), state = listState,
                         verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -95,9 +101,12 @@ internal fun NowPlayingDialog(item: MediaItem, artwork: Bitmap?, details: TrackD
                     Text(formatTime(duration))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = onPrevious) { Text("Previous") }
-                    Button(onClick = onPlayPause) { Text(if (playing) "Pause" else "Play") }
-                    TextButton(onClick = onNext, enabled = hasNext) { Text("Next") }
+                    TransportButton(R.drawable.sonora_skip_back, "Previous", onClick = onPrevious)
+                    FilledIconButton(onClick = onPlayPause, modifier = Modifier.size(56.dp)) {
+                        SonoraIcon(if (playing) R.drawable.sonora_pause_filled else R.drawable.sonora_play_filled,
+                            if (playing) "Pause" else "Play", Modifier.size(28.dp))
+                    }
+                    TransportButton(R.drawable.sonora_skip_forward, "Next", hasNext, onNext)
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                     FilterChip(selected = shuffle, onClick = onShuffle, label = { Text("Shuffle") })
@@ -109,11 +118,10 @@ internal fun NowPlayingDialog(item: MediaItem, artwork: Bitmap?, details: TrackD
                     TextButton(onClick = { showLyrics = !showLyrics }) { Text(if (showLyrics) "Artwork" else "Lyrics") }
                     if (showLyrics && !item.mediaId.startsWith("remote:")) TextButton(onClick = onImportLyrics) { Text("Import lyrics") }
                 }
+                }
             }
-        },
-        confirmButton = { TextButton(onClick = onClose) { Text("Done") } },
-        dismissButton = { TextButton(onClick = onShowQueue) { Text("Queue") } }
-    )
+        }
+    }
     if (confirmLookup) AlertDialog(
         onDismissRequest = { confirmLookup = false },
         title = { Text("Find lyrics with LRCLIB?") },

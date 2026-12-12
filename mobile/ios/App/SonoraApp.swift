@@ -52,6 +52,8 @@ struct PlaybackEntry {
 @MainActor
 final class Library: NSObject, ObservableObject {
     @Published private(set) var tracks: [LocalTrack] = []
+    @Published private(set) var recentIDs: [String] = []
+    private var lastRecent: String?
     @Published private(set) var favorites: Set<String> = []
     @Published private(set) var playlists: [LocalPlaylist] = []
     @Published private(set) var current: PlaybackEntry?
@@ -75,6 +77,7 @@ final class Library: NSObject, ObservableObject {
     private var controlObservation: NSKeyValueObservation?
     private var ended = false
     private var directory: URL?
+    var artworkDirectory: String? { directory?.path }
     private var loadingLibrary = false
     @Published private(set) var queue: [PlaybackEntry] = []
     @Published private(set) var index: Int?
@@ -137,7 +140,10 @@ final class Library: NSObject, ObservableObject {
             Task { @MainActor in self?.playbackFailed(id: id) }
         })
         controlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
-            Task { @MainActor in self?.updateNowPlaying() }
+            Task { @MainActor in
+                self?.updateNowPlaying()
+                self?.recordRecentPlayback()
+            }
         }
         observers.append(notifications.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.persistSnapshot() }
@@ -276,6 +282,30 @@ final class Library: NSObject, ObservableObject {
         } else {
             queue = entries
             open(at: selected)
+        }
+    }
+
+    private func recordRecentPlayback() {
+        guard player.timeControlStatus == .playing, let directory, let track = current, !track.remote,
+              lastRecent != track.id else { return }
+        lastRecent = track.id
+        let id = track.id
+        snapshotWriter.async { [weak self] in
+            if let ids = try? recordRecent(directory: directory.path, trackId: id) {
+                Task { @MainActor [weak self] in self?.recentIDs = ids }
+            }
+        }
+    }
+
+    func clearRecentPlayback() {
+        guard let directory else { return }
+        snapshotWriter.async { [weak self] in
+            do {
+                try clearRecents(directory: directory.path)
+                Task { @MainActor [weak self] in self?.recentIDs = [] }
+            } catch {
+                Task { @MainActor [weak self] in self?.failure = "Could not clear recent playback." }
+            }
         }
     }
 
@@ -445,12 +475,13 @@ final class Library: NSObject, ObservableObject {
             }
             let rows = try await Task.detached {
                 _ = try initializeLibrary(directory: folder.path)
-                return (try listLocalTracks(directory: folder.path), try listPlaylists(directory: folder.path), try? loadPlaybackSnapshot(directory: folder.path), try listFavoriteIds(directory: folder.path))
+                return (try listLocalTracks(directory: folder.path), try listPlaylists(directory: folder.path), try? loadPlaybackSnapshot(directory: folder.path), try listFavoriteIds(directory: folder.path), try listRecentIds(directory: folder.path))
             }.value
             directory = folder
             tracks = rows.0
             playlists = rows.1
             favorites = Set(rows.3)
+            recentIDs = rows.4
             if current == nil, let snapshot = rows.2 { restoreSnapshot(snapshot) }
             else if current != nil { persistSnapshot() }
         } catch { failure = error.localizedDescription }
@@ -505,6 +536,7 @@ final class Library: NSObject, ObservableObject {
         originalQueue = []
         index = nil
         current = nil
+        lastRecent = nil
         pendingPosition = nil
         restoringSeek = false
         seekGeneration &+= 1
@@ -677,10 +709,18 @@ struct LibraryView: View {
     @ObservedObject var library: Library
     @StateObject private var remote = RemoteLibrary()
     @State private var showRemote = false
+    @State private var showServices = false
+    @State private var showSettings = false
+    @State private var showQueueSidebar = false
+    @State private var showQueueSheet = false
+    @State private var clearHistory = false
+    @AppStorage("sonora.appearance") private var appearance = "System"
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.colorScheme) private var colorScheme
     @State private var showPlayer = false
     @State private var importing = false
     @State private var query = ""
-    @State private var browse = "Songs"
+    @State private var browse = "Home"
     @State private var selectedGroup: LibraryGroup?
     private struct LibraryGroup: Hashable {
         let name: String
@@ -711,7 +751,13 @@ struct LibraryView: View {
     private let tick = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
 
     private var visibleTracks: [LocalTrack] {
-        let base = library.playlists.first(where: { $0.id == selectedPlaylist }).map { library.songs(in: $0) } ?? library.tracks
+        let base: [LocalTrack]
+        if browse == "Recents" {
+            let byID = Dictionary(uniqueKeysWithValues: library.tracks.map { ($0.id,$0) })
+            base = library.recentIDs.compactMap { byID[$0] }
+        } else {
+            base = library.playlists.first(where: { $0.id == selectedPlaylist }).map { library.songs(in: $0) } ?? library.tracks
+        }
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let filtered = base.filter { track in
             (browse != "Favorites" || library.favorites.contains(track.id)) &&
@@ -730,12 +776,54 @@ struct LibraryView: View {
         return filtered
     }
 
-    var body: some View {
-        NavigationStack {
+    private var palette: SonoraPalette { SonoraPalette(dark: colorScheme == .dark) }
+    private var isLibraryPage: Bool { !["Home","Search","Services","Recents"].contains(browse) }
+    private var pageTitle: String {
+        if let group = selectedGroup { return group.name }
+        if let id = selectedPlaylist, let playlist = library.playlists.first(where: { $0.id == id }) { return playlist.name }
+        return browse
+    }
+    private func navigate(_ page: String) {
+        selectedPlaylist = nil
+        selectedGroup = nil
+        browse = page
+        if page != "Search" { query = "" }
+    }
+    private var sidebar: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) { SonoraIcon(name: "brand", size: 25); Text("Sonora").font(.headline) }
+                    .padding(12)
+                SonoraNavButton(title: "Home", icon: "house", selected: browse == "Home") { navigate("Home") }
+                SonoraNavButton(title: "Search", icon: "search", selected: browse == "Search") { navigate("Search") }
+                SonoraNavButton(title: "Recents", icon: "history", selected: browse == "Recents") { navigate("Recents") }
+                Text("Library").font(.caption.weight(.semibold)).foregroundStyle(palette.muted).padding(.top, 16).padding(.leading, 12)
+                ForEach(["Songs","Albums","Artists","Favorites","Playlists"], id: \.self) { page in
+                    SonoraNavButton(title: page, icon: ["Songs":"music","Albums":"disc-3","Artists":"user-round","Favorites":"heart","Playlists":"list-music"][page] ?? "music",
+                        selected: browse == page && selectedPlaylist == nil) { navigate(page) }
+                }
+                HStack {
+                    Text("Playlists").font(.caption.weight(.semibold)).foregroundStyle(palette.muted)
+                    Spacer()
+                    Button { playlistName = ""; newPlaylist = true } label: { SonoraIcon(name: "plus", size: 16) }.accessibilityLabel("New playlist")
+                }.padding(.horizontal,12).padding(.top,16)
+                ForEach(library.playlists, id: \.id) { playlist in
+                    SonoraNavButton(title: playlist.name, icon: "list-music", selected: selectedPlaylist == playlist.id) {
+                        navigate("Songs"); selectedPlaylist = playlist.id
+                    }
+                }
+                SonoraNavButton(title: "Services", icon: "radio", selected: browse == "Services") { navigate("Services") }
+                SonoraNavButton(title: "Settings", icon: "settings", selected: false) { showSettings = true }
+            }.padding(8)
+        }.frame(width: 210).background(palette.sidebar)
+    }
+
+    private var libraryList: some View {
             List {
+                if isLibraryPage && sizeClass != .regular {
                 Section {
                     Picker("Library", selection: Binding(get: { browse }, set: { browse = $0; selectedPlaylist = nil; selectedGroup = nil })) {
-                        ForEach(["Songs", "Albums", "Artists", "Favorites"], id: \.self) { Text($0).tag($0) }
+                        ForEach(["Songs", "Albums", "Artists", "Favorites", "Playlists"], id: \.self) { Text($0).tag($0) }
                     }.pickerStyle(.segmented)
                     if let selectedGroup {
                         Button { self.selectedGroup = nil } label: {
@@ -743,6 +831,31 @@ struct LibraryView: View {
                         }
                     }
                 }
+                }
+                if sizeClass == .regular, let selectedGroup {
+                    Button { self.selectedGroup = nil } label: { Label(selectedGroup.name, systemImage: "chevron.left") }
+                }
+                if browse == "Home" {
+                    Section {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("Your music").font(.largeTitle.bold())
+                            Text("One library. All your music.").foregroundStyle(palette.muted)
+                            HStack(spacing: 8) {
+                                Button { navigate("Songs") } label: { Label("\(library.tracks.count) songs", systemImage: "music.note") }
+                                Button { navigate("Favorites") } label: { Label("\(library.favorites.count) favorites", systemImage: "heart") }
+                            }.buttonStyle(.bordered)
+                            Button { navigate("Recents") } label: { Label("Recently played", systemImage: "clock") }
+                            Button { navigate("Services") } label: { Label("Connect a music service", systemImage: "radio") }
+                        }.padding(.vertical, 16)
+                    }
+                }
+                if browse == "Services" {
+                    Section("Streaming") {
+                        Button { showServices = true } label: { Label("YouTube / Spotify", systemImage: "play.rectangle") }
+                        Button { showRemote = true } label: { Label("Subsonic · Jellyfin · Plex", systemImage: "server.rack") }
+                    }
+                }
+                if browse == "Playlists" || selectedPlaylist != nil || browse == "Home" {
                 Section("Playlists") {
                     Button { selectedPlaylist = nil; browse = "Songs"; selectedGroup = nil } label: {
                         Label("All songs", systemImage: selectedPlaylist == nil ? "checkmark.circle.fill" : "music.note.list")
@@ -758,17 +871,48 @@ struct LibraryView: View {
                     }
                     Button("New playlist", systemImage: "plus") { playlistName = ""; newPlaylist = true }
                 }
+                }
+                if browse == "Recents" {
+                    HStack {
+                        Text("Recently played").font(.headline)
+                        Spacer()
+                        Button("Clear") { clearHistory = true }.disabled(library.recentIDs.isEmpty)
+                    }
+                    if library.recentIDs.isEmpty { Text("No recent local playback.").foregroundStyle(.secondary) }
+                }
+                if browse != "Services" && browse != "Playlists" {
                 if library.loading { ProgressView() }
                 if !library.loading && library.tracks.isEmpty {
                     ContentUnavailableView("No music", systemImage: "music.note",
                         description: Text("Import an audio file to start listening."))
                 }
+                if let selectedGroup, browse == "Albums" {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .center, spacing: 18) {
+                            LocalCover(directory: library.artworkDirectory, trackID: visibleTracks.first?.id, size: 120)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Album").font(.caption).foregroundStyle(palette.muted)
+                                Text(selectedGroup.name).font(.title.bold())
+                                Text(selectedGroup.subtitle).font(.subheadline).foregroundStyle(palette.muted)
+                                Text("\(visibleTracks.count) songs").font(.caption).foregroundStyle(palette.muted)
+                            }
+                        }
+                        Button { if let first = visibleTracks.first { library.play(first, in: visibleTracks) } } label: {
+                            Label("Play", systemImage: "play.fill")
+                        }.buttonStyle(.borderedProminent).disabled(visibleTracks.isEmpty)
+                    }.padding(.vertical, 10)
+                }
                 if showingGroups {
                     ForEach(groups, id: \.self) { group in
                         Button { selectedGroup = group } label: {
-                            VStack(alignment: .leading) {
-                                Text(group.name).foregroundStyle(.primary)
-                                if !group.subtitle.isEmpty { Text(group.subtitle).font(.caption).foregroundStyle(.secondary) }
+                            HStack(spacing: 12) {
+                                LocalCover(directory: library.artworkDirectory, trackID: visibleTracks.first(where: { groupKey($0) == group })?.id, size: 48)
+                                VStack(alignment: .leading) {
+                                    Text(group.name).foregroundStyle(.primary)
+                                    if !group.subtitle.isEmpty { Text(group.subtitle).font(.caption).foregroundStyle(.secondary) }
+                                }
+                                Spacer()
+                                SonoraIcon(name: "chevron-left", size: 14).rotationEffect(.degrees(180)).foregroundStyle(palette.muted)
                             }
                         }
                     }
@@ -776,16 +920,28 @@ struct LibraryView: View {
                 ForEach(visibleTracks, id: \.id) { track in
                     Button { library.play(track, in: visibleTracks) } label: {
                         HStack {
-                            Image(systemName: library.current?.id == track.id ? "waveform" : (library.favorites.contains(track.id) ? "heart.fill" : "music.note"))
-                                .frame(width: 30)
-                                .foregroundStyle(.secondary)
+                            ZStack {
+                                LocalCover(directory: library.artworkDirectory, trackID: track.id, size: 40)
+                                if library.current?.id == track.id {
+                                    RoundedRectangle(cornerRadius: 6).fill(.black.opacity(0.45))
+                                    SonoraIcon(name: "brand").foregroundStyle(.white)
+                                }
+                            }.frame(width: 40,height: 40)
                             VStack(alignment: .leading) {
-                                Text(track.title).foregroundStyle(.primary).lineLimit(1)
+                                HStack(spacing: 6) {
+                                    Text(track.title).foregroundStyle(.primary).lineLimit(1)
+                                    if library.favorites.contains(track.id) { SonoraIcon(name: "heart-filled", size: 13) }
+                                }
                                 let detail = [track.artist, track.album].filter { !$0.isEmpty }.joined(separator: " · ")
-                                if !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                                if !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(palette.muted).lineLimit(1) }
                             }
+                            Spacer(minLength: 8)
+                            let seconds = track.durationMs / 1000
+                            Text(String(format: "%d:%02d", Int(seconds / 60), Int(seconds % 60)))
+                                .font(.caption.monospacedDigit()).foregroundStyle(palette.muted)
                         }
                     }
+                    .listRowBackground(library.current?.id == track.id ? palette.selected : palette.background)
                     .disabled(library.loading)
                     .contextMenu {
                         Button("Delete imported copy", role: .destructive) { deletingTrack = track }
@@ -818,9 +974,32 @@ struct LibraryView: View {
                     }
                 }
                 }
+                }
             }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(palette.background)
             .searchable(text: $query, prompt: "Search music")
-            .navigationTitle("Library")
+    }
+
+    var body: some View {
+        NavigationStack {
+            HStack(spacing: 0) {
+                if sizeClass == .regular { sidebar; Divider() }
+                libraryList
+                if sizeClass == .regular && showQueueSidebar {
+                    Divider()
+                    QueueSidebar(library: library, onClose: { showQueueSidebar = false })
+                }
+            }
+            .background(palette.background)
+            .tint(palette.foreground)
+            .navigationTitle(pageTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .confirmationDialog("Clear recent playback?", isPresented: $clearHistory) {
+                Button("Clear", role: .destructive) { library.clearRecentPlayback() }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text("Your music library is not affected.") }
             .alert("New playlist", isPresented: $newPlaylist) {
                 TextField("Name", text: $playlistName)
                 Button("Create") {
@@ -851,15 +1030,45 @@ struct LibraryView: View {
             } message: { _ in Text("Songs will remain in your library.") }
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
-                    Button("Server", systemImage: "server.rack") { showRemote = true }
+                    Button {
+                        if sizeClass == .regular { showQueueSidebar.toggle() }
+                        else { showQueueSheet = true }
+                    } label: { SonoraIcon(name: "panel-right-open") }.accessibilityLabel("Queue")
+                    Button { showSettings = true } label: { SonoraIcon(name: "settings") }.accessibilityLabel("Settings")
+                    Button { showRemote = true } label: { SonoraIcon(name: "radio") }.accessibilityLabel("Music servers")
                     Button("Import", systemImage: "plus") { importing = true }.disabled(library.loading)
                 }
             }
             .sheet(isPresented: $showRemote) {
                 RemoteLibraryView(model: remote, library: library)
             }
-            .sheet(isPresented: $showPlayer) { NowPlayingView(library: library) }
-            .safeAreaInset(edge: .bottom) { playerControls }
+            .sheet(isPresented: $showQueueSheet) { PlayingQueueView(library: library) }
+            .sheet(isPresented: $showServices) { StreamingServices(pauseNative: { library.setPlaying(false) }) }
+            .sheet(isPresented: $showSettings) {
+                NavigationStack {
+                    List {
+                        Section("Appearance") {
+                            Picker("Theme", selection: $appearance) {
+                                ForEach(["System","Light","Dark"], id: \.self) { Text($0).tag($0) }
+                            }
+                            Text("Sonora neutral palette").foregroundStyle(.secondary)
+                            Text("Liquid Glass on iOS 26 and later").foregroundStyle(.secondary)
+                        }
+                        Section("Sources") {
+                            Button("Music servers") { showSettings = false; showRemote = true }
+                            Button("YouTube / Spotify") { showSettings = false; showServices = true }
+                        }
+                        Section("About") { Text("Sonora Mobile").font(.headline); Text("Core " + mobileCoreVersion()).font(.caption) }
+                    }.navigationTitle("Settings").toolbar { Button("Done") { showSettings = false } }
+                }
+            }
+            .fullScreenCover(isPresented: $showPlayer) { NowPlayingView(library: library) }
+            .safeAreaInset(edge: .bottom, spacing: 6) {
+                VStack(spacing: 8) {
+                    playerControls
+                    if sizeClass != .regular { SonoraCompactNav(selection: browse, action: navigate) }
+                }.padding(.horizontal, 12).padding(.bottom, 4)
+            }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.audio], allowsMultipleSelection: true) { result in
                 switch result {
                 case .success(let source): Task { await library.importAudio(source) }
@@ -871,46 +1080,38 @@ struct LibraryView: View {
             .alert("Sonora", isPresented: Binding(get: { library.failure != nil }, set: { if !$0 { library.failure = nil } })) {
                 Button("OK", role: .cancel) { library.failure = nil }
             } message: { Text(library.failure ?? "") }
-        }
+        }.preferredColorScheme(appearance == "Dark" ? .dark : (appearance == "Light" ? .light : nil))
     }
 
     @ViewBuilder private var playerControls: some View {
         if let track = library.current {
-            VStack(alignment: .leading, spacing: 8) {
-                Button { showPlayer = true } label: {
-                    HStack(spacing: 12) {
-                        CoverArtwork(image: library.artwork).frame(width: 48, height: 48)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(track.title).font(.headline).lineLimit(1)
-                            if !track.artist.isEmpty {
-                                Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            VStack(spacing: 0) {
+                HStack(spacing: 4) {
+                    Button { showPlayer = true } label: {
+                        HStack(spacing: 10) {
+                            CoverArtwork(image: library.artwork).frame(width: 42, height: 42)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(track.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                Text(track.artist).font(.caption).foregroundStyle(palette.muted).lineLimit(1)
                             }
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.up").foregroundStyle(.secondary)
-                    }.contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityLabel("Open now playing")
+                            Spacer(minLength: 0)
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityLabel("Open now playing")
+                    Button { library.previous() } label: { SonoraIcon(name: "skip-back") }
+                        .frame(width: 40,height: 44).accessibilityLabel("Previous")
+                    Button { library.toggle() } label: { SonoraIcon(name: library.playing ? "pause-filled" : "play-filled", size: 26) }
+                        .frame(width: 44,height: 44).accessibilityLabel(library.playing ? "Pause" : "Play")
+                    Button { library.next() } label: { SonoraIcon(name: "skip-forward") }
+                        .frame(width: 40,height: 44).accessibilityLabel("Next").disabled(!library.hasNext)
+                }.buttonStyle(.plain)
                 Slider(value: $library.position, in: 0...max(library.duration, 1), onEditingChanged: {
                     seeking = $0
                     if !$0 { library.seek() }
                 }).disabled(library.duration <= 0)
-                HStack {
-                    Spacer()
-                    Button { library.previous() } label: { Image(systemName: "backward.fill") }
-                        .accessibilityLabel("Previous")
-                    Spacer()
-                    Button { library.toggle() } label: {
-                        Image(systemName: library.playing ? "pause.fill" : "play.fill").font(.title)
-                    }.accessibilityLabel(library.playing ? "Pause" : "Play")
-                    Spacer()
-                    Button { library.next() } label: { Image(systemName: "forward.fill") }
-                        .accessibilityLabel("Next").disabled(!library.hasNext)
-                    Spacer()
-                }
-                .buttonStyle(.borderless)
-            }
-            .padding()
-            .background(.regularMaterial)
+                    .accessibilityLabel("Playback position")
+            }.padding(.horizontal, 12).padding(.vertical, 8)
+                .foregroundStyle(palette.foreground).tint(palette.foreground)
+                .sonoraGlass(radius: 24)
         }
     }
 }

@@ -25,3 +25,6 @@ __pycache__/
 /dist/
 
 /mobile/android/.kotlin/
+
+/mobile/android/app/src/main/res/drawable/sonora_*.xml
+/mobile/android/app/src/main/res/font/sonora_inter_*.ttf

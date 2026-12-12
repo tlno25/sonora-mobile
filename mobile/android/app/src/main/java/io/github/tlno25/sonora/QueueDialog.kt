@@ -1,6 +1,7 @@
 package io.github.tlno25.sonora
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
@@ -67,4 +68,35 @@ internal fun QueueDialog(rows: List<QueueRow>, selected: Int, shuffle: Boolean,
         confirmButton = { TextButton(onClick = { confirmClear = false; onStopAndClear() }) { Text("Clear") } },
         dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } }
     )
+}
+
+@Composable
+internal fun QueueSidebar(rows: List<QueueRow>, selected: Int, onClose: () -> Unit,
+    onPlay: (Int) -> Unit, onEdit: () -> Unit) {
+    Surface(Modifier.width(245.dp).fillMaxHeight(), color = MaterialTheme.colorScheme.surfaceContainerLowest) {
+        Column(Modifier.padding(8.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text("Queue", modifier = Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.titleMedium)
+                TextButton(onClick = onEdit) { Text("Edit") }
+                TransportButton(R.drawable.sonora_panel_right_open, "Close queue", onClick = onClose)
+            }
+            val active = rows.indexOfFirst { it.index == selected }
+            LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                itemsIndexed(rows, key = { _, row -> row.item.mediaId + ":" + row.index }) { index, row ->
+                    if (index == active || (active >= 0 && index == active + 1)) Text(
+                        if (index == active) "Now playing" else "Up next",
+                        modifier = Modifier.padding(8.dp), style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    ListItem(
+                        colors = ListItemDefaults.colors(containerColor = if (row.index == selected)
+                            MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLowest),
+                        leadingContent = { SonoraIcon(if (row.index == selected) R.drawable.sonora_brand else R.drawable.sonora_music) },
+                        headlineContent = { Text(row.item.mediaMetadata.title?.toString() ?: "Audio", maxLines = 1) },
+                        supportingContent = { Text(row.item.mediaMetadata.artist?.toString().orEmpty(), maxLines = 1) },
+                        modifier = Modifier.padding(vertical = 2.dp).then(Modifier.clickable { onPlay(row.index) })
+                    )
+                }
+            }
+        }
+    }
 }

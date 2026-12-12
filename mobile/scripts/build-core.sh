@@ -9,6 +9,7 @@ core="$PWD/core"
 export CARGO_TARGET_DIR="$core/target"
 case "${1:-}" in
 android)
+  python3 scripts/generate-ui-assets.py android
   cargo test --locked --manifest-path "$core/Cargo.toml" --lib
   cargo build --locked --manifest-path "$core/Cargo.toml" --lib
   ndk="${ANDROID_HOME:?}/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -35,6 +36,7 @@ android-emulator)
   cp "$core/target/x86_64-linux-android/release/libsonora_mobile_core.so" android/app/src/main/jniLibs/x86_64/
   ;;
 ios)
+  python3 scripts/generate-ui-assets.py ios
   export IPHONEOS_DEPLOYMENT_TARGET=17.0
   cargo build --locked --manifest-path "$core/Cargo.toml" --lib
   out="$PWD/ios/Generated"

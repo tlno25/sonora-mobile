@@ -94,6 +94,13 @@ jobs:
           rustup toolchain install
           rustup target add aarch64-apple-ios aarch64-apple-ios-sim
           command -v xcodegen >/dev/null || brew install xcodegen
+          if [ "$(xcrun --sdk iphoneos --show-sdk-version | cut -d. -f1)" -lt 26 ]; then
+            candidate=$(python3 -c 'from pathlib import Path; import re; xs=[p for p in Path("/Applications").glob("Xcode_*.app") if re.match(r"Xcode_(26|27)(?:[._]|$)",p.stem)]; print(max(xs,key=lambda p:tuple(map(int,re.findall(r"[0-9]+",p.stem)))) if xs else "")')
+            test -n "$candidate"
+            sudo xcode-select -s "$candidate/Contents/Developer"
+          fi
+          xcodebuild -version
+          test "$(xcrun --sdk iphoneos --show-sdk-version | cut -d. -f1)" -ge 26
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: mobile/core

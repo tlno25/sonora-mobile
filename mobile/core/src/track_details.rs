@@ -108,6 +108,19 @@ pub fn save_local_lyrics(directory: String, track_id: String, source: String) ->
 }
 
 #[uniffi::export]
+pub fn local_artwork(directory: String, track_id: String) -> Result<Vec<u8>, CoreError> {
+    let path = local_audio(&directory, &track_id)?;
+    let tagged = Probe::open(&path).ok()
+        .and_then(|probe| probe.options(ParseOptions::new().read_cover_art(true)).read().ok());
+    let tag = tagged.as_ref().and_then(|file| file.primary_tag().or_else(|| file.first_tag()));
+    Ok(tag.and_then(|tag| {
+        tag.pictures().iter().find(|picture| picture.pic_type() == PictureType::CoverFront)
+            .or_else(|| tag.pictures().first())
+    }).filter(|picture| picture.data().len() <= MAX_ARTWORK)
+        .map(|picture| picture.data().to_vec()).unwrap_or_default())
+}
+
+#[uniffi::export]
 pub fn local_track_details(directory: String, track_id: String) -> Result<TrackDetails, CoreError> {
     let path = local_audio(&directory, &track_id)?;
     let tagged = Probe::open(&path).ok()

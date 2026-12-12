@@ -4,12 +4,12 @@ import UIKit
 import ImageIO
 
 enum CoverDecoder {
-    static func decode(_ data: Data) -> UIImage? {
+    static func decode(_ data: Data, maxPixels: Int = 1024) -> UIImage? {
         guard !data.isEmpty,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                   kCGImageSourceCreateThumbnailFromImageAlways: true,
-                  kCGImageSourceThumbnailMaxPixelSize: 1024,
+                  kCGImageSourceThumbnailMaxPixelSize: maxPixels,
                   kCGImageSourceCreateThumbnailWithTransform: true
               ] as CFDictionary) else { return nil }
         return UIImage(cgImage: image)
@@ -38,9 +38,57 @@ struct CoverArtwork: View {
     }
 }
 
+private final class Thumbnail: NSObject {
+    let image: UIImage?
+    init(_ image: UIImage?) { self.image = image }
+}
+private enum ThumbnailCache {
+    static let values: NSCache<NSString, Thumbnail> = {
+        let cache = NSCache<NSString, Thumbnail>()
+        cache.totalCostLimit = 16 * 1024 * 1024
+        cache.countLimit = 256
+        return cache
+    }()
+    static let loader = DispatchQueue(label: "sonora.artwork.thumbnails", qos: .utility)
+}
+
+struct LocalCover: View {
+    let directory: String?
+    let trackID: String?
+    let size: CGFloat
+    @State private var thumbnail: UIImage?
+    var body: some View {
+        CoverArtwork(image: thumbnail).frame(width: size, height: size)
+            .task(id: (directory ?? "") + (trackID ?? "") + String(Int(size))) {
+                thumbnail = nil
+                guard let directory, let trackID else { return }
+                let pixels = max(96,min(384,Int(size*3)))
+                let key = "\(directory):\(trackID):\(pixels)" as NSString
+                if let cached = ThumbnailCache.values.object(forKey: key) {
+                    thumbnail = cached.image
+                    return
+                }
+                let image: UIImage? = await withCheckedContinuation { continuation in
+                    ThumbnailCache.loader.async {
+                        if let cached = ThumbnailCache.values.object(forKey: key) {
+                            continuation.resume(returning: cached.image); return
+                        }
+                        let decoded = (try? localArtwork(directory: directory, trackId: trackID))
+                            .flatMap { CoverDecoder.decode(Data($0), maxPixels: pixels) }
+                        ThumbnailCache.values.setObject(Thumbnail(decoded), forKey: key, cost: decoded.map { Int($0.size.width*$0.size.height*4) } ?? 1)
+                        continuation.resume(returning: decoded)
+                    }
+                }
+                if !Task.isCancelled { thumbnail = image }
+            }
+    }
+}
+
 struct NowPlayingView: View {
     @ObservedObject var library: Library
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var showingLyrics = false
     @State private var showingQueue = false
     @State private var confirmLookup = false
@@ -57,7 +105,13 @@ struct NowPlayingView: View {
             ScrollView {
                 if let track = library.current {
                     VStack(spacing: 18) {
-                        if showingLyrics {
+                        if sizeClass == .regular {
+                            HStack(alignment: .center, spacing: 32) {
+                                CoverArtwork(image: library.artwork).aspectRatio(1, contentMode: .fit)
+                                    .frame(maxWidth: 420)
+                                lyrics.frame(maxWidth: .infinity)
+                            }
+                        } else if showingLyrics {
                             lyrics
                         } else {
                             CoverArtwork(image: library.artwork)
@@ -80,18 +134,19 @@ struct NowPlayingView: View {
                         }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         HStack(spacing: 36) {
                             Button { library.previous() } label: {
-                                Image(systemName: "backward.fill").font(.title)
+                                SonoraIcon(name: "skip-back", size: 26)
                             }.accessibilityLabel("Previous")
                             Button { library.toggle() } label: {
-                                Image(systemName: library.playing ? "pause.fill" : "play.fill").font(.system(size: 42))
+                                SonoraIcon(name: library.playing ? "pause-filled" : "play-filled", size: 38)
+                                    .frame(width: 64,height: 56).sonoraGlass(radius: 28, interactive: true)
                             }.accessibilityLabel(library.playing ? "Pause" : "Play")
                             Button { library.next() } label: {
-                                Image(systemName: "forward.fill").font(.title)
+                                SonoraIcon(name: "skip-forward", size: 26)
                             }.disabled(!library.hasNext).accessibilityLabel("Next")
                         }
                         HStack {
                             Button { library.toggleShuffle() } label: {
-                                Image(systemName: "shuffle").padding(10)
+                                SonoraIcon(name: "shuffle").padding(10)
                                     .background(library.shuffling ? Color.accentColor.opacity(0.15) : Color.clear, in: Capsule())
                             }.accessibilityLabel("Shuffle").accessibilityAddTraits(library.shuffling ? .isSelected : [])
                             Spacer()
@@ -100,17 +155,17 @@ struct NowPlayingView: View {
                             }.accessibilityLabel(showingLyrics ? "Artwork" : "Lyrics")
                             Spacer()
                             Button { library.cycleRepeat() } label: {
-                                Image(systemName: library.repeatMode == .one ? "repeat.1" : "repeat").padding(10)
+                                SonoraIcon(name: library.repeatMode == .one ? "repeat-one" : "repeat").padding(10)
                                     .background(library.repeatMode != .off ? Color.accentColor.opacity(0.15) : Color.clear, in: Capsule())
                             }.accessibilityLabel(library.repeatMode.label)
                         }
-                        if showingLyrics {
+                        if showingLyrics || sizeClass == .regular {
                             if library.onlineBusy { ProgressView() }
                             if let status = library.onlineStatus { Text(status).font(.caption).foregroundStyle(.secondary) }
                             Button("Find lyrics online", systemImage: "magnifyingglass") { confirmLookup = true }
                                 .disabled(library.onlineBusy)
                         }
-                        if showingLyrics && !track.remote {
+                        if (showingLyrics || sizeClass == .regular) && !track.remote {
                             Button("Import lyrics", systemImage: "doc.badge.plus") {
                                 lyricTarget = track.id
                                 importing = true
@@ -118,13 +173,25 @@ struct NowPlayingView: View {
                         }
                     }
                     .padding(24)
-                    .frame(maxWidth: 560)
+                    .frame(maxWidth: sizeClass == .regular ? 1000 : 560)
                     .frame(maxWidth: .infinity)
                     .buttonStyle(.plain)
                 } else {
                     ContentUnavailableView("Nothing playing", systemImage: "music.note")
                 }
             }
+            .background {
+                if let artwork = library.artwork, !reduceTransparency {
+                    GeometryReader { proxy in
+                        Image(uiImage: artwork).resizable().scaledToFill()
+                            .frame(width: proxy.size.width, height: proxy.size.height)
+                            .clipped().blur(radius: 80)
+                            .overlay(.black.opacity(0.72))
+                    }.ignoresSafeArea().accessibilityHidden(true)
+                } else { Color.black.ignoresSafeArea() }
+            }
+            .preferredColorScheme(.dark)
+            .tint(.white)
             .navigationTitle("Now playing")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -164,8 +231,8 @@ struct NowPlayingView: View {
                                 library.position = Double(line.startMs) / 1000
                                 library.seek()
                             } label: {
-                                Text(line.text).font(.title3.weight(index == activeLine ? .bold : .medium))
-                                    .foregroundStyle(index == activeLine ? Color.primary : Color.secondary)
+                                Text(line.text).font(.system(size: sizeClass == .regular ? 30 : 25, weight: .semibold))
+                                    .foregroundStyle(index == activeLine ? Color.white : Color.white.opacity(0.40))
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }.id(index)
                         }
@@ -174,7 +241,7 @@ struct NowPlayingView: View {
                 .onChange(of: activeLine, initial: true) { _, active in
                     if let active { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(active, anchor: .center) } }
                 }
-            }.frame(height: 280)
+            }.frame(height: sizeClass == .regular ? 420 : 340)
         } else if let plain = (library.onlineDetails ?? library.details)?.plain, !plain.isEmpty {
             ScrollView { Text(plain).frame(maxWidth: .infinity, alignment: .leading) }.frame(height: 280)
         } else {

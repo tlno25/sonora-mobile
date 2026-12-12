@@ -10,7 +10,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -56,9 +58,11 @@ class MainActivity : ComponentActivity() {
     private lateinit var player: MediaController
     private var connectionError by mutableStateOf<String?>(null)
     private var connected by mutableStateOf(false)
+    private var appearance by mutableStateOf("System")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        appearance = getPreferences(MODE_PRIVATE).getString("appearance", "System") ?: "System"
         controllerFuture = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java))).buildAsync()
         controllerFuture.addListener({
             try {
@@ -67,7 +71,7 @@ class MainActivity : ComponentActivity() {
             } catch (e: Exception) { connectionError = e.localizedMessage ?: "Playback service unavailable" }
         }, ContextCompat.getMainExecutor(this))
         setContent {
-            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+            SonoraTheme(appearance) {
                 if (connected) Library()
                 else Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
                     connectionError?.let { Text(it) } ?: CircularProgressIndicator()
@@ -99,15 +103,19 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Library() {
         val scope = rememberCoroutineScope()
+        val recents by PlaybackPersistence.recentIds.collectAsState()
+        var confirmClearHistory by remember { mutableStateOf(false) }
         var tracks by remember { mutableStateOf<List<LocalTrack>>(emptyList()) }
         var editingFavorites by remember { mutableStateOf(false) }
         var favorites by remember { mutableStateOf<Set<String>>(emptySet()) }
-        var browse by remember { mutableStateOf("Songs") }
+        var browse by remember { mutableStateOf("Home") }
         var group by remember { mutableStateOf<Pair<String, String>?>(null) }
         var editingPlaylists by remember { mutableStateOf(false) }
         var playlists by remember { mutableStateOf<List<LocalPlaylist>>(emptyList()) }
         val remote = remember { RemoteLibrary.shared(applicationContext) }
         var showRemote by remember { mutableStateOf(false) }
+        var showServices by remember { mutableStateOf(false) }
+        var showSettings by remember { mutableStateOf(false) }
         var filter by remember { mutableStateOf("") }
         var selectedPlaylist by remember { mutableStateOf<String?>(null) }
         var newPlaylist by remember { mutableStateOf(false) }
@@ -125,6 +133,7 @@ class MainActivity : ComponentActivity() {
         var seeking by remember { mutableStateOf(false) }
         var expanded by remember { mutableStateOf(false) }
         var showQueue by remember { mutableStateOf(false) }
+        var showQueueSidebar by remember { mutableStateOf(false) }
         var queueRows by remember { mutableStateOf(player.queueIndices().map { QueueRow(it, player.getMediaItemAt(it)) }) }
         var queueSelected by remember { mutableIntStateOf(player.currentMediaItemIndex) }
         var trackMenu by remember { mutableStateOf<String?>(null) }
@@ -329,10 +338,10 @@ class MainActivity : ComponentActivity() {
         fun groupKey(track: LocalTrack): Pair<String, String> =
             if (browse == "Albums") (track.album.ifBlank { "Unknown album" } to track.albumArtist.ifBlank { "Unknown artist" })
             else (track.artist.ifBlank { "Unknown artist" } to "")
-        val visibleTracks = remember(tracks, playlists, selectedPlaylist, filter, browse, group, favorites) {
+        val visibleTracks = remember(tracks, playlists, selectedPlaylist, filter, browse, group, favorites, recents) {
             val selected = playlists.firstOrNull { it.id == selectedPlaylist }
             val byId = tracks.associateBy { it.id }
-            val ordered = if (selected == null) tracks else selected.trackIds.mapNotNull { byId[it] }
+            val ordered = if (browse == "Recents") recents.mapNotNull { byId[it] } else if (selected == null) tracks else selected.trackIds.mapNotNull { byId[it] }
             val filtered = ordered.filter { track ->
                 (browse != "Favorites" || track.id in favorites) &&
                 (group == null || groupKey(track) == group) &&
@@ -346,31 +355,78 @@ class MainActivity : ComponentActivity() {
             visibleTracks.groupBy { groupKey(it) }.entries.sortedBy { it.key.first.lowercase() }
         }
         val showingGroups = selectedPlaylist == null && group == null && (browse == "Albums" || browse == "Artists")
-        Scaffold { insets ->
-            Column(Modifier.padding(insets).fillMaxSize().padding(horizontal = 20.dp)) {
-                Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Library", style = MaterialTheme.typography.headlineLarge)
-                    Row {
-                        TextButton(onClick = { showRemote = true }) { Text("Server") }
-                        Button(enabled = !loading, onClick = { open.launch(arrayOf("audio/*")) }) { Text("Import") }
+        fun navigate(page: String) {
+            selectedPlaylist = null
+            group = null
+            browse = page
+            if (page != "Search") filter = ""
+        }
+        val libraryPage = browse !in listOf("Home", "Search", "Services", "Recents")
+        val navItems = listOf("Home" to R.drawable.sonora_house, "Search" to R.drawable.sonora_search, "Recents" to R.drawable.sonora_history,
+            "Songs" to R.drawable.sonora_music, "Albums" to R.drawable.sonora_disc_3,
+            "Artists" to R.drawable.sonora_user_round, "Favorites" to R.drawable.sonora_heart,
+            "Playlists" to R.drawable.sonora_list_music, "Services" to R.drawable.sonora_radio)
+        Scaffold(containerColor = MaterialTheme.colorScheme.background) { insets ->
+            BoxWithConstraints(Modifier.padding(insets).fillMaxSize()) {
+                val workspaceWidth = maxWidth
+                val wide = workspaceWidth >= 720.dp
+                Row(Modifier.fillMaxSize()) {
+                    if (wide) {
+                        Column(Modifier.width(210.dp).fillMaxHeight().background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                            .verticalScroll(rememberScrollState()).padding(8.dp)) {
+                            Row(Modifier.padding(12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SonoraIcon(R.drawable.sonora_brand, modifier = Modifier.size(26.dp))
+                                Text("Sonora", style = MaterialTheme.typography.titleLarge)
+                            }
+                            for ((label, icon) in navItems) {
+                                if (label == "Songs") Text("Library", style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(12.dp, 18.dp, 12.dp, 4.dp))
+                                NavigationDrawerItem(label = { Text(label) }, selected = browse == label && selectedPlaylist == null,
+                                    onClick = { navigate(label) }, icon = { SonoraIcon(icon) },
+                                    shape = MaterialTheme.shapes.small, modifier = Modifier.height(44.dp))
+                            }
+                            Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                Text("Playlists", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                                TransportButton(R.drawable.sonora_plus, "New playlist") { playlistName = ""; newPlaylist = true }
+                            }
+                            for (playlist in playlists) {
+                                NavigationDrawerItem(label = { Text(playlist.name, maxLines = 1) }, selected = selectedPlaylist == playlist.id,
+                                    onClick = { navigate("Songs"); selectedPlaylist = playlist.id }, icon = { SonoraIcon(R.drawable.sonora_list_music) },
+                                    shape = MaterialTheme.shapes.small, modifier = Modifier.height(44.dp))
+                            }
+                            NavigationDrawerItem(label = { Text("Settings") }, selected = false, onClick = { showSettings = true },
+                                icon = { SonoraIcon(R.drawable.sonora_settings) }, shape = MaterialTheme.shapes.small)
+                        }
+                        VerticalDivider()
                     }
+            Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 16.dp)) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    if (!wide) SonoraIcon(R.drawable.sonora_brand, modifier = Modifier.padding(end = 6.dp).size(24.dp))
+                    Text(group?.first ?: playlists.firstOrNull { it.id == selectedPlaylist }?.name ?: browse,
+                        style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f), maxLines = 1)
+                    TransportButton(R.drawable.sonora_panel_right_open, "Queue") {
+                        if (workspaceWidth >= 900.dp) showQueueSidebar = !showQueueSidebar else showQueue = true
+                    }
+                    TransportButton(R.drawable.sonora_settings, "Settings") { showSettings = true }
+                    TransportButton(R.drawable.sonora_plus, "Import music", enabled = !loading) { open.launch(arrayOf("audio/*")) }
                 }
-                OutlinedTextField(filter, { filter = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Search music") })
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = { selectedPlaylist = null; browse = "Songs"; group = null }) { Text("All songs") }
-                    TextButton(onClick = { playlistName = ""; newPlaylist = true }) { Text("New playlist") }
-                }
-                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(listOf("Songs", "Albums", "Artists", "Favorites")) { mode ->
-                        FilterChip(selected = selectedPlaylist == null && browse == mode, onClick = {
-                            selectedPlaylist = null; browse = mode; group = null
-                        }, label = { Text(mode) })
+                if (browse == "Search" || libraryPage) OutlinedTextField(filter, { filter = it }, modifier = Modifier.fillMaxWidth(),
+                    singleLine = true, label = { Text("Search music") }, leadingIcon = { SonoraIcon(R.drawable.sonora_search) })
+                if (libraryPage && !wide) androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(navItems.filter { it.first in listOf("Songs","Albums","Artists","Favorites","Playlists") }) { (mode, icon) ->
+                        FilterChip(selected = selectedPlaylist == null && browse == mode, onClick = { navigate(mode) },
+                            label = { Text(mode) }, leadingIcon = { SonoraIcon(icon, modifier = Modifier.size(16.dp)) })
                     }
                 }
                 group?.let { selected ->
                     TextButton(onClick = { group = null }) { Text("Back · " + selected.first) }
                 }
-                if (playlists.isNotEmpty()) {
+                if (browse == "Playlists" || selectedPlaylist != null || browse == "Home") {
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Text("Playlists", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        TransportButton(R.drawable.sonora_plus, "New playlist") { playlistName = ""; newPlaylist = true }
+                    }
                     androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(playlists, key = { it.id }) { playlist ->
                             FilterChip(selected = selectedPlaylist == playlist.id, onClick = { selectedPlaylist = playlist.id; browse = "Songs"; group = null }, label = { Text(playlist.name) })
@@ -388,22 +444,73 @@ class MainActivity : ComponentActivity() {
                 }
                 if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (!loading && tracks.isEmpty()) Text("Import an audio file to start listening.", modifier = Modifier.padding(vertical = 16.dp))
                 LazyColumn(Modifier.weight(1f)) {
+                    if (browse == "Home") item {
+                        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Your music", style = MaterialTheme.typography.headlineLarge)
+                            Text("One library. All your music.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { navigate("Songs") }) { Text("${tracks.size} songs") }
+                                OutlinedButton(onClick = { navigate("Favorites") }) { Text("${favorites.size} favorites") }
+                            }
+                            TextButton(onClick = { navigate("Recents") }) { Text("Recently played") }
+                            TextButton(onClick = { navigate("Services") }) { Text("Connect a music service") }
+                        }
+                    }
+                    if (browse == "Services") item {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Streaming", style = MaterialTheme.typography.titleLarge)
+                            OutlinedButton(onClick = { showServices = true }, modifier = Modifier.fillMaxWidth()) { Text("YouTube / Spotify") }
+                            OutlinedButton(onClick = { showRemote = true }, modifier = Modifier.fillMaxWidth()) { Text("Subsonic · Jellyfin · Plex") }
+                        }
+                    }
+                    if (browse == "Recents") item {
+                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Text("Recently played", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                            TextButton(enabled = recents.isNotEmpty(), onClick = { confirmClearHistory = true }) { Text("Clear") }
+                        }
+                        if (recents.isEmpty()) Text("No recent local playback.")
+                    }
+                    if (browse != "Services" && browse != "Playlists") {
+                    if (!loading && tracks.isEmpty()) item { Text("Import an audio file to start listening.", modifier = Modifier.padding(vertical = 16.dp)) }
+                    if (browse == "Albums" && group != null) item {
+                        Column(Modifier.padding(vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                LocalCover(filesDir.absolutePath, visibleTracks.firstOrNull()?.id, 112.dp)
+                                Column(Modifier.weight(1f)) {
+                                    Text("Album", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                                    Text(group?.first.orEmpty(), style = MaterialTheme.typography.headlineSmall)
+                                    Text(group?.second.orEmpty(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("${visibleTracks.size} songs", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                            Button(enabled = visibleTracks.isNotEmpty(), onClick = { visibleTracks.firstOrNull()?.let { playTrack(visibleTracks,it) } }) {
+                                SonoraIcon(R.drawable.sonora_play_filled, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Play")
+                            }
+                        }
+                    }
                     if (showingGroups) {
                         items(groups) { entry ->
                             ListItem(headlineContent = { Text(entry.key.first) },
+                                leadingContent = { LocalCover(filesDir.absolutePath, entry.value.firstOrNull()?.id, 48.dp) },
                                 supportingContent = { Text(listOf(entry.key.second, "${entry.value.size} songs").filter { it.isNotBlank() }.joinToString(" · ")) },
                                 modifier = Modifier.clickable { group = entry.key })
                         }
                     } else items(visibleTracks, key = { it.id }) { track ->
                         ListItem(
-                            headlineContent = { Text(track.title) },
+                            colors = ListItemDefaults.colors(containerColor = if (current?.mediaId == track.id)
+                                MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.background),
+                            headlineContent = { Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { Text(track.title, maxLines = 1, modifier = Modifier.weight(1f, fill = false)); if (track.id in favorites) SonoraIcon(R.drawable.sonora_heart_filled, modifier = Modifier.padding(start = 6.dp).size(14.dp)) } },
                             supportingContent = { Text(listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · ")) },
                             modifier = Modifier.clickable(enabled = !loading) { playTrack(visibleTracks, track) },
                             trailingContent = {
                                 Box {
-                                    TextButton(enabled = !loading, onClick = { trackMenu = track.id }) { Text("More") }
+                                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                        val seconds = track.durationMs / 1000uL
+                                        Text("%d:%02d".format((seconds / 60uL).toLong(), (seconds % 60uL).toLong()),
+                                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        TransportButton(R.drawable.sonora_ellipsis, "More", enabled = !loading) { trackMenu = track.id }
+                                    }
                                     DropdownMenu(expanded = trackMenu == track.id, onDismissRequest = { trackMenu = null }) {
                                         DropdownMenuItem(text = { Text(if (track.id in favorites) "Remove favorite" else "Favorite") },
                                             onClick = { trackMenu = null; toggleFavorite(track) })
@@ -435,37 +542,87 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             },
-                            leadingContent = { if (current?.mediaId == track.id) Text("♪") else if (track.id in favorites) Text("♥") }
+                            leadingContent = {
+                                Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
+                                    LocalCover(filesDir.absolutePath, track.id)
+                                    if (current?.mediaId == track.id) Surface(color = androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.48f),
+                                        shape = MaterialTheme.shapes.small, modifier = Modifier.size(40.dp)) {
+                                        Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
+                                            SonoraIcon(R.drawable.sonora_brand, tint = androidx.compose.ui.graphics.Color.White)
+                                        }
+                                    }
+                                }
+                            }
                         )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                    }
                     }
                 }
                 current?.let { item ->
-                    HorizontalDivider()
-                    Row(Modifier.fillMaxWidth().clickable { expanded = true }.padding(top = 12.dp),
-                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        CoverArtwork(artwork, Modifier.size(48.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(item.mediaMetadata.title?.toString() ?: "Audio", style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                            Text(item.mediaMetadata.artist?.toString().orEmpty(), style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                        Column(Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                Row(Modifier.weight(1f).clickable { expanded = true }, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    CoverArtwork(artwork, Modifier.size(44.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(item.mediaMetadata.title?.toString() ?: "Audio", style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                                        Text(item.mediaMetadata.artist?.toString().orEmpty(), style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                                TransportButton(R.drawable.sonora_skip_back, "Previous") { player.seekToPrevious() }
+                                TransportButton(if (playing) R.drawable.sonora_pause_filled else R.drawable.sonora_play_filled,
+                                    if (playing) "Pause" else "Play") { togglePlayback() }
+                                TransportButton(R.drawable.sonora_skip_forward, "Next", hasNext) { player.seekToNextMediaItem() }
+                            }
+                            Slider(value = position.coerceIn(0, duration).toFloat(), onValueChange = {
+                                seeking = true; position = it.toLong()
+                            }, onValueChangeFinished = { player.seekTo(position); seeking = false },
+                                valueRange = 0f..duration.coerceAtLeast(1).toFloat(), enabled = duration > 0, modifier = Modifier.height(28.dp))
                         }
-                        TextButton(onClick = { expanded = true }) { Text("Open") }
                     }
-                    Slider(value = position.coerceIn(0, duration).toFloat(), onValueChange = {
-                        seeking = true
-                        position = it.toLong()
-                    }, onValueChangeFinished = {
-                        player.seekTo(position)
-                        seeking = false
-                    }, valueRange = 0f..duration.coerceAtLeast(1).toFloat(), enabled = duration > 0)
-                    Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        TextButton(onClick = { player.seekToPrevious() }) { Text("Previous") }
-                        Button(onClick = { togglePlayback() }) { Text(if (playing) "Pause" else "Play") }
-                        TextButton(enabled = hasNext, onClick = { player.seekToNextMediaItem() }) { Text("Next") }
+                }
+                if (!wide) {
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.background) {
+                        for ((label, icon) in listOf("Home" to R.drawable.sonora_house, "Search" to R.drawable.sonora_search,
+                            "Library" to R.drawable.sonora_library_big, "Services" to R.drawable.sonora_radio)) {
+                            NavigationBarItem(selected = if (label == "Library") libraryPage else browse == label,
+                                onClick = { navigate(if (label == "Library") "Songs" else label) },
+                                icon = { SonoraIcon(icon) }, label = { Text(label) })
+                        }
                     }
                 }
             }
+                if (wide && showQueueSidebar && workspaceWidth >= 900.dp) {
+                    VerticalDivider()
+                    QueueSidebar(rows = queueRows, selected = queueSelected, onClose = { showQueueSidebar = false },
+                        onPlay = { index -> player.seekToDefaultPosition(index); player.play() },
+                        onEdit = { showQueue = true })
+                }
+            }
+            }
         }
+        if (confirmClearHistory) AlertDialog(onDismissRequest = { confirmClearHistory = false },
+            title = { Text("Clear recent playback?") }, text = { Text("Your music library is not affected.") },
+            confirmButton = { TextButton(onClick = { PlaybackPersistence.clearHistory(filesDir.absolutePath); confirmClearHistory = false }) { Text("Clear") } },
+            dismissButton = { TextButton(onClick = { confirmClearHistory = false }) { Text("Cancel") } })
+        if (showServices) StreamingServices(lifecycleOwner = this@MainActivity, onClose = { showServices = false }, onOpenPlayer = { player.pause() })
+        if (showSettings) AlertDialog(onDismissRequest = { showSettings = false }, title = { Text("Settings") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Appearance", style = MaterialTheme.typography.titleMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (mode in listOf("System","Light","Dark")) FilterChip(selected = appearance == mode,
+                            onClick = { appearance = mode; getPreferences(MODE_PRIVATE).edit().putString("appearance", mode).apply() },
+                            label = { Text(mode) })
+                    }
+                    Text("Sources", style = MaterialTheme.typography.titleMedium)
+                    TextButton(onClick = { showSettings = false; showRemote = true }) { Text("Music servers") }
+                    TextButton(onClick = { showSettings = false; showServices = true }) { Text("YouTube / Spotify") }
+                }
+            }, confirmButton = { TextButton(onClick = { showSettings = false }) { Text("Done") } })
         if (expanded && !showQueue) current?.let { item ->
             NowPlayingDialog(item, artwork, onlineDetails ?: details, position, duration, playing, shuffle, repeat, hasNext,
                 onClose = { expanded = false }, onPlayPause = { togglePlayback() },

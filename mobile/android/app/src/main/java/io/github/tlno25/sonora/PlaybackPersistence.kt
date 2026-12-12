@@ -15,6 +15,11 @@ import io.github.tlno25.sonora.core.PlaybackSnapshot
 import io.github.tlno25.sonora.core.listLocalTracks
 import io.github.tlno25.sonora.core.loadPlaybackSnapshot
 import io.github.tlno25.sonora.core.savePlaybackSnapshot
+import io.github.tlno25.sonora.core.listRecentIds
+import io.github.tlno25.sonora.core.recordRecent
+import io.github.tlno25.sonora.core.clearRecents
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -42,9 +47,17 @@ internal fun Player.queueIndices(): List<Int> {
 internal class PlaybackPersistence(context: Context, private val player: ExoPlayer) : Player.Listener {
     private val directory = context.filesDir.absolutePath
     // Serialize writes and reads even across service recreation.
-    companion object { private val executor = Executors.newSingleThreadExecutor() }
+    companion object {
+        private val executor = Executors.newSingleThreadExecutor()
+        private val history = MutableStateFlow<List<String>>(emptyList())
+        val recentIds = history.asStateFlow()
+        fun clearHistory(directory: String) {
+            executor.execute { runCatching { clearRecents(directory) }.onSuccess { history.value = emptyList() } }
+        }
+    }
     private val handler = Handler(Looper.getMainLooper())
     private var ready = false
+    private var lastRecent: String? = null
     private var touched = false
     private var closed = false
     private var submitted = false
@@ -60,6 +73,7 @@ internal class PlaybackPersistence(context: Context, private val player: ExoPlay
     init {
         player.addListener(this)
         executor.execute {
+            runCatching { listRecentIds(directory) }.onSuccess { history.value = it }
             val result = runCatching {
                 val snapshot = loadPlaybackSnapshot(directory)
                 if (snapshot == null) null
@@ -110,6 +124,16 @@ internal class PlaybackPersistence(context: Context, private val player: ExoPlay
     }
 
     override fun onEvents(player: Player, events: Player.Events) {
+        if (player.isPlaying) {
+            val id = player.currentMediaItem?.mediaId
+            if (id != null && id != lastRecent) {
+                lastRecent = id
+                if (id.matches(Regex("[0-9a-f]{32}"))) executor.execute {
+                    runCatching { recordRecent(directory, id) }.onSuccess { history.value = it }
+                }
+            }
+        }
+        if (player.mediaItemCount == 0) lastRecent = null
         if (events.contains(Player.EVENT_TIMELINE_CHANGED) && player.mediaItemCount > 0) touched = true
         if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION,
                 Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_PLAY_WHEN_READY_CHANGED,

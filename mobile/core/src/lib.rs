@@ -1,3 +1,5 @@
+mod recents;
+mod service_links;
 mod favorites;
 mod online_lyrics;
 mod server;
