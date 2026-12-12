@@ -10,19 +10,52 @@ struct SonoraApp: App {
     var body: some Scene { WindowGroup { LibraryView(library: library) } }
 }
 
+struct PlaybackEntry {
+    let id: String
+    let title: String
+    let artist: String
+    let album: String
+    let duration: Double
+    let url: URL
+    let remote: Bool
+
+    init(local track: LocalTrack) {
+        id = track.id
+        title = track.title
+        artist = track.artist
+        album = track.album
+        duration = Double(track.durationMs) / 1000
+        url = URL(fileURLWithPath: track.path)
+        remote = false
+    }
+
+    init(remote track: RemoteTrack, url: URL) {
+        id = "remote:" + UUID().uuidString
+        title = track.title
+        artist = track.artist
+        album = track.album
+        duration = Double(track.durationMs) / 1000
+        self.url = url
+        remote = true
+    }
+}
+
 @MainActor
-final class Library: NSObject, ObservableObject, AVAudioPlayerDelegate {
+final class Library: NSObject, ObservableObject {
     @Published private(set) var tracks: [LocalTrack] = []
     @Published private(set) var playlists: [LocalPlaylist] = []
-    @Published private(set) var current: LocalTrack?
+    @Published private(set) var current: PlaybackEntry?
     @Published private(set) var playing = false
     @Published private(set) var duration = 0.0
     @Published var position = 0.0
     @Published private(set) var loading = true
     @Published var failure: String?
-    private var player: AVAudioPlayer?
+    private let player = AVPlayer()
+    private var itemObservation: NSKeyValueObservation?
+    private var controlObservation: NSKeyValueObservation?
+    private var ended = false
     private var directory: URL?
-    private var queue: [LocalTrack] = []
+    private var queue: [PlaybackEntry] = []
     private var index: Int?
     private var commandTargets: [(MPRemoteCommand, Any)] = []
     private var observers: [NSObjectProtocol] = []
@@ -64,6 +97,19 @@ final class Library: NSObject, ObservableObject, AVAudioPlayerDelegate {
                 Task { @MainActor in self?.setPlaying(false) }
             }
         })
+        observers.append(notifications.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] notification in
+            guard let item = notification.object as? AVPlayerItem else { return }
+            let id = ObjectIdentifier(item)
+            Task { @MainActor in self?.finished(id: id) }
+        })
+        observers.append(notifications.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] notification in
+            guard let item = notification.object as? AVPlayerItem else { return }
+            let id = ObjectIdentifier(item)
+            Task { @MainActor in self?.playbackFailed(id: id) }
+        })
+        controlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in self?.updateNowPlaying() }
+        }
         updateNowPlaying()
     }
 
@@ -99,8 +145,8 @@ final class Library: NSObject, ObservableObject, AVAudioPlayerDelegate {
             MPMediaItemPropertyArtist: track.artist,
             MPMediaItemPropertyAlbumTitle: track.album,
             MPMediaItemPropertyPlaybackDuration: duration,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: player?.currentTime ?? position,
-            MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
+            MPNowPlayingInfoPropertyPlaybackRate: player.rate
         ]
     }
 
@@ -162,55 +208,116 @@ final class Library: NSObject, ObservableObject, AVAudioPlayerDelegate {
     func play(_ track: LocalTrack, in songs: [LocalTrack]? = nil) {
         let context = songs ?? tracks
         guard let selected = context.firstIndex(where: { $0.id == track.id }) else { return }
-        queue = context
+        queue = context.map { PlaybackEntry(local: $0) }
         open(at: selected)
+    }
+
+    func playRemote(_ entries: [PlaybackEntry], at selected: Int) {
+        guard entries.indices.contains(selected) else { return }
+        queue = entries
+        open(at: selected)
+    }
+
+    func disconnectRemote() {
+        guard current?.remote == true else { return }
+        player.pause()
+        itemObservation = nil
+        player.replaceCurrentItem(with: nil)
+        queue = []
+        index = nil
+        current = nil
+        duration = 0
+        position = 0
+        playing = false
+        ended = false
+        updateNowPlaying()
+    }
+
+    private var currentTime: Double {
+        let seconds = player.currentTime().seconds
+        return seconds.isFinite ? max(0, seconds) : 0
     }
 
     private func open(at selected: Int) {
         guard queue.indices.contains(selected) else { return }
         let track = queue[selected]
         do {
-            let next = try AVAudioPlayer(contentsOf: URL(fileURLWithPath: track.path))
             try AVAudioSession.sharedInstance().setCategory(.playback)
             try AVAudioSession.sharedInstance().setActive(true)
-            player?.stop()
-            next.delegate = self
-            player = next
+            player.pause()
+            itemObservation = nil
+            let item = AVPlayerItem(url: track.url)
+            player.replaceCurrentItem(with: item)
             index = selected
             current = track
-            duration = next.duration
+            duration = track.duration
             position = 0
-            playing = next.play()
-            if !playing { failure = "Playback could not start." }
+            ended = false
+            playing = true
+            itemObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
+                let id = ObjectIdentifier(observed)
+                Task { @MainActor in self?.itemChanged(id: id) }
+            }
+            player.play()
             updateNowPlaying()
-        } catch { failure = error.localizedDescription }
+        } catch {
+            failure = track.remote ? "Unable to start server playback." : error.localizedDescription
+        }
+    }
+
+    private func playbackFailed(id: ObjectIdentifier) {
+        guard let item = player.currentItem, ObjectIdentifier(item) == id else { return }
+        player.pause()
+        playing = false
+        failure = current?.remote == true ? "Server playback failed." : "Unable to play this audio file."
+        updateNowPlaying()
+    }
+
+    private func itemChanged(id: ObjectIdentifier) {
+        guard let item = player.currentItem, ObjectIdentifier(item) == id else { return }
+        if item.status == .failed {
+            playbackFailed(id: id)
+            return
+        } else if item.status == .readyToPlay {
+            let seconds = item.duration.seconds
+            if seconds.isFinite && seconds > 0 { duration = seconds }
+        }
+        updateNowPlaying()
     }
 
     func toggle() { setPlaying(!playing) }
 
     func setPlaying(_ desired: Bool) {
-        guard let player else { return }
-        if !desired { player.pause() }
-        else {
+        guard player.currentItem != nil else { return }
+        if !desired {
+            player.pause()
+            playing = false
+        } else {
             do {
                 try AVAudioSession.sharedInstance().setActive(true)
-                if player.currentTime >= player.duration { player.currentTime = 0 }
-                _ = player.play()
-            } catch { failure = error.localizedDescription }
+                if ended {
+                    player.seek(to: .zero)
+                    ended = false
+                }
+                player.play()
+                playing = true
+            } catch { failure = "Unable to activate playback." }
         }
-        playing = player.isPlaying
-        position = player.currentTime
+        position = currentTime
         updateNowPlaying()
     }
 
     func seek() {
-        player?.currentTime = min(max(position, 0), duration)
+        guard position.isFinite, duration.isFinite, duration > 0 else { return }
+        let target = min(max(position, 0), duration)
+        ended = false
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
         updateNowPlaying()
     }
 
     func previous() {
         guard let index else { return }
-        if (player?.currentTime ?? position) > 3 || index == 0 { position = 0; seek() }
+        if currentTime > 3 || index == 0 { position = 0; seek() }
         else { open(at: index - 1) }
     }
 
@@ -220,24 +327,30 @@ final class Library: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     func update(seeking: Bool) {
-        playing = player?.isPlaying ?? false
-        if !seeking { position = player?.currentTime ?? 0 }
-    }
-
-    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        let identifier = ObjectIdentifier(player)
-        Task { @MainActor [weak self] in
-            guard let self, let active = self.player,
-                  ObjectIdentifier(active) == identifier else { return }
-            self.playing = false
-            if flag && self.hasNext { self.next() }
-            else { self.position = self.duration; self.updateNowPlaying() }
+        if !seeking { position = duration > 0 ? min(currentTime, duration) : 0 }
+        if let item = player.currentItem {
+            let seconds = item.duration.seconds
+            if seconds.isFinite && seconds > 0 && abs(seconds - duration) > 0.1 { duration = seconds }
         }
     }
+
+    private func finished(id: ObjectIdentifier) {
+        guard let item = player.currentItem, ObjectIdentifier(item) == id else { return }
+        if hasNext { next() }
+        else {
+            ended = true
+            playing = false
+            position = duration
+            updateNowPlaying()
+        }
+    }
+
 }
 
 struct LibraryView: View {
     @ObservedObject var library: Library
+    @StateObject private var remote = RemoteLibrary()
+    @State private var showRemote = false
     @State private var importing = false
     @State private var query = ""
     @State private var newPlaylist = false
@@ -317,7 +430,15 @@ struct LibraryView: View {
                     Task { await library.editPlaylists { try deletePlaylist(directory: $0, playlistId: playlist.id) } }
                 }
             } message: { _ in Text("Songs will remain in your library.") }
-            .toolbar { Button("Import", systemImage: "plus") { importing = true }.disabled(library.loading) }
+            .toolbar {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button("Server", systemImage: "server.rack") { showRemote = true }
+                    Button("Import", systemImage: "plus") { importing = true }.disabled(library.loading)
+                }
+            }
+            .sheet(isPresented: $showRemote) {
+                RemoteLibraryView(model: remote, library: library)
+            }
             .safeAreaInset(edge: .bottom) { playerControls }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.audio]) { result in
                 switch result {

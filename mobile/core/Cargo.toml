@@ -24,6 +24,12 @@ storage = { path = "../../crates/storage" }
 lofty = "=0.26.0"
 fastrand = "2.5"
 uniffi = "=0.33.0"
+opensubsonic = { git = "https://github.com/sonorahq/opensubsonic-rs", rev = "addaa7a4a17b796cc3b6d4bcdea2aa9559d6132c", default-features = false, features = ["rustls-no-provider"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+webpki-roots = "1"
+tokio = { version = "1.54", features = ["rt-multi-thread", "net", "time"] }
+url = "2"
 
 [profile.release]
 lto = "thin"

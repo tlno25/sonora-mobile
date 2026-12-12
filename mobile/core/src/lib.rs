@@ -1,5 +1,6 @@
 mod library;
 mod playlists;
+mod subsonic;
 pub use playlists::{LocalPlaylist, list_playlists, create_playlist, add_playlist_track, remove_playlist_track, delete_playlist};
 
 use std::path::PathBuf;
@@ -10,11 +11,12 @@ uniffi::setup_scaffolding!();
 #[derive(Debug, uniffi::Error)]
 pub enum CoreError {
     Storage { detail: String },
+    Network { detail: String },
 }
 
 impl std::fmt::Display for CoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self { Self::Storage { detail } => f.write_str(detail) }
+        match self { Self::Storage { detail } | Self::Network { detail } => f.write_str(detail) }
     }
 }
 impl std::error::Error for CoreError {}

@@ -95,6 +95,8 @@ class MainActivity : ComponentActivity() {
         val scope = rememberCoroutineScope()
         var tracks by remember { mutableStateOf<List<LocalTrack>>(emptyList()) }
         var playlists by remember { mutableStateOf<List<LocalPlaylist>>(emptyList()) }
+        val remote = remember { RemoteLibrary() }
+        var showRemote by remember { mutableStateOf(false) }
         var filter by remember { mutableStateOf("") }
         var selectedPlaylist by remember { mutableStateOf<String?>(null) }
         var newPlaylist by remember { mutableStateOf(false) }
@@ -125,7 +127,7 @@ class MainActivity : ComponentActivity() {
                 override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
                 override fun onMediaItemTransition(item: MediaItem?, reason: Int) { current = item }
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                    failure = error.localizedMessage ?: "Playback failed"
+                    failure = if (player.currentMediaItem?.mediaId?.startsWith("remote:") == true) "Server playback failed" else error.localizedMessage ?: "Playback failed"
                 }
             }
             player.addListener(listener)
@@ -168,7 +170,10 @@ class MainActivity : ComponentActivity() {
             Column(Modifier.padding(insets).fillMaxSize().padding(horizontal = 20.dp)) {
                 Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("Library", style = MaterialTheme.typography.headlineLarge)
-                    Button(enabled = !loading, onClick = { open.launch(arrayOf("audio/*")) }) { Text("Import") }
+                    Row {
+                        TextButton(onClick = { showRemote = true }) { Text("Server") }
+                        Button(enabled = !loading, onClick = { open.launch(arrayOf("audio/*")) }) { Text("Import") }
+                    }
                 }
                 OutlinedTextField(filter, { filter = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Search music") })
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -228,6 +233,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        if (showRemote) RemoteLibraryDialog(remote, onClose = { showRemote = false },
+            onPlay = { items, index ->
+                player.setMediaItems(items, index, 0L)
+                player.prepare()
+                player.play()
+                showRemote = false
+            }, onDisconnect = {
+                if (player.currentMediaItem?.mediaId?.startsWith("remote:") == true) {
+                    player.stop()
+                    player.clearMediaItems()
+                }
+                RemotePlaybackRegistry.clear()
+            })
         if (newPlaylist) AlertDialog(
             onDismissRequest = { newPlaylist = false },
             title = { Text("New playlist") },

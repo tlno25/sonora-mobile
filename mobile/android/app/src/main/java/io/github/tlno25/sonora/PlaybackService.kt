@@ -35,6 +35,11 @@ class PlaybackService : MediaSessionService() {
                     // Never accept arbitrary URIs from another controller. Only resolve app-owned files.
                     val root = File(filesDir, "Music")
                     val resolved = mediaItems.mapNotNull { item ->
+                        if (item.mediaId.startsWith("remote:")) {
+                            if (controller.packageName != packageName) return@mapNotNull null
+                            val uri = RemotePlaybackRegistry.resolve(item.mediaId) ?: return@mapNotNull null
+                            return@mapNotNull item.buildUpon().setUri(uri).build()
+                        }
                         if (!item.mediaId.matches(Regex("[0-9a-f]{32}"))) return@mapNotNull null
                         val directory = File(root, item.mediaId)
                         val source = directory.listFiles()?.filter { it.isFile }?.sortedBy { it.name }?.firstOrNull()
