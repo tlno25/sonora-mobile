@@ -29,6 +29,8 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.compose.ui.graphics.luminance
 import com.google.common.util.concurrent.ListenableFuture
 import io.github.tlno25.sonora.core.LocalTrack
 import io.github.tlno25.sonora.core.listFavoriteIds
@@ -81,6 +83,13 @@ class MainActivity : ComponentActivity() {
         }, ContextCompat.getMainExecutor(this))
         setContent {
             SonoraTheme(appearance, currentTheme.takeIf { adaptiveTheme }) {
+                val lightBars = MaterialTheme.colorScheme.background.luminance() > 0.5f
+                SideEffect {
+                    WindowCompat.getInsetsController(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = lightBars
+                        isAppearanceLightNavigationBars = lightBars
+                    }
+                }
                 if (connected) Library()
                 else Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
                     connectionError?.let { Text(it) } ?: CircularProgressIndicator()
@@ -401,7 +410,7 @@ class MainActivity : ComponentActivity() {
                 val cardWidth = ((contentWidth - (16.dp * (cardColumns - 1))) / cardColumns).coerceAtMost(190.dp)
                 Row(Modifier.fillMaxSize()) {
                     if (wide) {
-                        Column(Modifier.width(210.dp).fillMaxHeight().background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                        Column(Modifier.width(210.dp).fillMaxHeight().testTag("wide-sidebar").background(MaterialTheme.colorScheme.surfaceContainerLowest)
                             .verticalScroll(rememberScrollState()).padding(8.dp)) {
                             Row(Modifier.padding(12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {

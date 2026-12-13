@@ -125,6 +125,7 @@ class PlaybackSmokeInstrumentation {
                 }
             }
             awaitTag("home-heading")
+            if (InstrumentationRegistry.getArguments().getString("sonoraLayout") == "tablet") awaitTag("wide-sidebar")
             android.util.Log.i("SonoraSmoke", "Home ready in ${SystemClock.elapsedRealtime() - startup} ms (CI emulator)")
             capture("home")
             // Use Compose's own semantics tree rather than Android's merged
@@ -137,6 +138,7 @@ class PlaybackSmokeInstrumentation {
             capture("songs")
             compose.onNodeWithTag("mini-player").performClick()
             awaitTag("expanded-player")
+            compose.onNodeWithTag("expanded-play-pause").assertIsDisplayed()
             capture("now-playing")
             compose.onNodeWithTag("close-player").performClick()
             awaitTag("songs-search")

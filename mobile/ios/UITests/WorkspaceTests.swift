@@ -18,7 +18,8 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "3 songs")).firstMatch.waitForExistence(timeout: 20))
         screenshot("home")
 
-        let library = app.buttons["Library"].firstMatch
+        let wide = app.buttons["Songs"].firstMatch.exists && !app.buttons["Library"].firstMatch.exists
+        let library = app.buttons[wide ? "Songs" : "Library"].firstMatch
         XCTAssertTrue(library.exists)
         library.tap()
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Ocean Signals")).firstMatch.waitForExistence(timeout: 10))
@@ -28,6 +29,7 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(player.waitForExistence(timeout: 10))
         player.tap()
         XCTAssertTrue(app.navigationBars["Now playing"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Play"].firstMatch.isHittable)
         screenshot("now-playing")
 
         let queue = app.buttons["Queue"].firstMatch

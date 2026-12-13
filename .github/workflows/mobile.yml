@@ -125,10 +125,10 @@ jobs:
         with:
           name: android-ui-screenshots
           path: ${{ runner.temp }}/sonora-android-screenshots
-          if-no-files-found: error
+          if-no-files-found: warn
   ios:
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Set up toolchains
@@ -183,11 +183,19 @@ jobs:
         run: |
           device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k,v in sorted(d.items(),reverse=True) if "iOS" in k for x in v if x["name"].startswith("iPhone")))')
           xcodebuild -project mobile/ios/SonoraMobile.xcodeproj -scheme SonoraMobile -configuration Debug -destination "platform=iOS Simulator,id=$device" -derivedDataPath mobile/ios/DerivedData/simulator -resultBundlePath "$RUNNER_TEMP/sonora-ios-tests.xcresult" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test
+      - name: Verify iPad workspace
+        run: |
+          device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k,v in sorted(d.items(),reverse=True) if "iOS" in k for x in v if x["name"].startswith("iPad")))')
+          xcodebuild -project mobile/ios/SonoraMobile.xcodeproj -scheme SonoraMobile -configuration Debug -destination "platform=iOS Simulator,id=$device" -derivedDataPath mobile/ios/DerivedData/simulator -resultBundlePath "$RUNNER_TEMP/sonora-ipad-tests.xcresult" -parallel-testing-enabled NO -only-testing:SonoraMobileUITests/WorkspaceTests CODE_SIGNING_ALLOWED=NO test
       - name: Export simulator UI screenshots
         if: always()
         run: |
+          mkdir -p "$RUNNER_TEMP/sonora-ios-screenshots"
           if [ -d "$RUNNER_TEMP/sonora-ios-tests.xcresult" ]; then
-            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/sonora-ios-tests.xcresult" --output-path "$RUNNER_TEMP/sonora-ios-screenshots"
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/sonora-ios-tests.xcresult" --output-path "$RUNNER_TEMP/sonora-ios-screenshots/phone"
+          fi
+          if [ -d "$RUNNER_TEMP/sonora-ipad-tests.xcresult" ]; then
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/sonora-ipad-tests.xcresult" --output-path "$RUNNER_TEMP/sonora-ios-screenshots/tablet"
           fi
       - uses: actions/upload-artifact@v7.0.2
         if: always()

@@ -15,6 +15,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.graphics.luminance
+import androidx.core.view.WindowCompat
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
@@ -59,67 +64,119 @@ internal fun NowPlayingDialog(item: MediaItem, artwork: Bitmap?, details: TrackD
     LaunchedEffect(item.mediaId, showLyrics, active) {
         if (showLyrics && active >= 0) listState.animateScrollToItem(active)
     }
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onClose, modifier = Modifier.testTag("close-player")) { SonoraIcon(R.drawable.sonora_chevron_left, "Close") }
-                    Text(stringResource(R.string.sonora_now_playing_0906b), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).testTag("expanded-player"))
-                    TransportButton(R.drawable.sonora_list_music, "Queue", onClick = onShowQueue)
-                }
-                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                if (!showLyrics) {
-                    CoverArtwork(artwork, Modifier.widthIn(max = 420.dp).fillMaxWidth().aspectRatio(1f))
-                } else if (synced.isNotEmpty()) {
-                    LazyColumn(Modifier.fillMaxWidth().height(210.dp), state = listState,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        itemsIndexed(synced) { index, line ->
-                            TextButton(onClick = { onSeek(line.startMs.coerceAtMost(Long.MAX_VALUE.toULong()).toLong()) }) {
-                                Text(line.text, color = if (index == active) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    style = if (index == active) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium)
+    val isRadio = item.mediaId.startsWith("remote:radio:")
+    val display: @Composable (Modifier, Boolean) -> Unit = { modifier, lyricsVisible ->
+        BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+            val side = minOf(maxWidth, maxHeight, 420.dp)
+            if (!lyricsVisible || isRadio) {
+                CoverArtwork(artwork, Modifier.size(side.coerceAtLeast(0.dp)))
+            } else {
+                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (synced.isNotEmpty()) {
+                        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            itemsIndexed(synced) { index, line ->
+                                TextButton(onClick = { onSeek(line.startMs.coerceAtMost(Long.MAX_VALUE.toULong()).toLong()) }) {
+                                    Text(line.text, color = if (index == active) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = if (index == active) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge)
+                                }
+                            }
+                        }
+                    } else {
+                        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                            item { Text(details?.plain?.takeIf { it.isNotBlank() } ?: "No lyrics available.") }
+                        }
+                    }
+                    if (onlineBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    onlineStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 2) }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        TextButton(enabled = !onlineBusy, onClick = { confirmLookup = true }) {
+                            Text(stringResource(R.string.sonora_find_lyrics_online_ca3fe), maxLines = 2)
+                        }
+                        if (!item.mediaId.startsWith("remote:")) {
+                            TextButton(onClick = onImportLyrics) {
+                                Text(stringResource(R.string.sonora_import_lyrics_70f35), maxLines = 2)
                             }
                         }
                     }
-                } else {
-                    LazyColumn(Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 210.dp)) {
-                        item { Text(details?.plain?.takeIf { it.isNotBlank() } ?: "No lyrics available.") }
-                    }
                 }
-                if (showLyrics) {
-                    if (onlineBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    onlineStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                    TextButton(enabled = !onlineBusy, onClick = { confirmLookup = true }) { Text(stringResource(R.string.sonora_find_lyrics_online_ca3fe)) }
-                }
-                Text(item.mediaMetadata.title?.toString() ?: "Audio", style = MaterialTheme.typography.titleLarge)
-                Text(item.mediaMetadata.artist?.toString().orEmpty(), style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+    val controls: @Composable (Modifier) -> Unit = { modifier ->
+        Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(item.mediaMetadata.title?.toString() ?: "Audio", style = MaterialTheme.typography.titleLarge,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            item.mediaMetadata.artist?.toString()?.takeIf { it.isNotBlank() }?.let {
+                Text(it, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (!isRadio) {
                 Slider(value = (dragging ?: position.toFloat()).coerceIn(0f, duration.coerceAtLeast(1).toFloat()),
                     onValueChange = { dragging = it }, onValueChangeFinished = {
                         dragging?.let { onSeek(it.toLong()) }; dragging = null
                     }, valueRange = 0f..duration.coerceAtLeast(1).toFloat(), enabled = duration > 0)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(formatTime(dragging?.toLong() ?: position))
-                    Text(formatTime(duration))
+                    Text(formatTime(dragging?.toLong() ?: position), style = MaterialTheme.typography.bodySmall)
+                    Text(formatTime(duration), style = MaterialTheme.typography.bodySmall)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TransportButton(R.drawable.sonora_skip_back, "Previous", onClick = onPrevious)
-                    FilledIconButton(onClick = onPlayPause, modifier = Modifier.size(56.dp)) {
-                        SonoraIcon(if (playing) R.drawable.sonora_pause_filled else R.drawable.sonora_play_filled,
-                            if (playing) "Pause" else "Play", Modifier.size(28.dp))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                TransportButton(R.drawable.sonora_skip_back, "Previous", enabled = !isRadio, onClick = onPrevious)
+                FilledIconButton(onClick = onPlayPause, modifier = Modifier.size(56.dp).testTag("expanded-play-pause")) {
+                    SonoraIcon(if (playing) R.drawable.sonora_pause_filled else R.drawable.sonora_play_filled,
+                        if (playing) "Pause" else "Play", Modifier.size(28.dp))
+                }
+                TransportButton(R.drawable.sonora_skip_forward, "Next", hasNext && !isRadio, onNext)
+            }
+            if (!isRadio) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically) {
+                IconToggleButton(checked = shuffle, onCheckedChange = { onShuffle() }) {
+                    SonoraIcon(R.drawable.sonora_shuffle, "Shuffle",
+                        tint = if (shuffle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                TextButton(onClick = { showLyrics = !showLyrics }) { Text(if (showLyrics) "Artwork" else "Lyrics") }
+                IconToggleButton(checked = repeat != Player.REPEAT_MODE_OFF, onCheckedChange = { onRepeat() }) {
+                    SonoraIcon(if (repeat == Player.REPEAT_MODE_ONE) R.drawable.sonora_repeat_one else R.drawable.sonora_repeat,
+                        when (repeat) { Player.REPEAT_MODE_ONE -> "Repeat one"; Player.REPEAT_MODE_ALL -> "Repeat all"; else -> "Repeat off" },
+                        tint = if (repeat != Player.REPEAT_MODE_OFF) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val view = LocalView.current
+        val lightBars = MaterialTheme.colorScheme.background.luminance() > 0.5f
+        SideEffect {
+            (view.parent as? DialogWindowProvider)?.window?.let { window ->
+                WindowCompat.getInsetsController(window, view).apply {
+                    isAppearanceLightStatusBars = lightBars
+                    isAppearanceLightNavigationBars = lightBars
+                }
+            }
+        }
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onClose, modifier = Modifier.testTag("close-player")) { SonoraIcon(R.drawable.sonora_chevron_left, "Close") }
+                    Text(stringResource(R.string.sonora_now_playing_0906b), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).testTag("expanded-player"))
+                    TransportButton(R.drawable.sonora_list_music, "Queue", onClick = onShowQueue)
+                }
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                    if (maxWidth >= 560.dp && maxWidth > maxHeight) {
+                        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(20.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            display(Modifier.weight(1f).fillMaxHeight(), showLyrics)
+                            controls(Modifier.weight(1f).verticalScroll(rememberScrollState()))
+                        }
+                    } else {
+                        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            display(Modifier.weight(1f).fillMaxWidth(), showLyrics)
+                            controls(Modifier.widthIn(max = 460.dp).fillMaxWidth())
+                        }
                     }
-                    TransportButton(R.drawable.sonora_skip_forward, "Next", hasNext, onNext)
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    FilterChip(selected = shuffle, onClick = onShuffle, label = { Text(stringResource(R.string.sonora_shuffle_317cb)) })
-                    FilterChip(selected = repeat != Player.REPEAT_MODE_OFF, onClick = onRepeat, label = {
-                        Text(when (repeat) { Player.REPEAT_MODE_ONE -> "Repeat one"; Player.REPEAT_MODE_ALL -> "Repeat all"; else -> "Repeat off" })
-                    })
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = { showLyrics = !showLyrics }) { Text(if (showLyrics) "Artwork" else "Lyrics") }
-                    if (showLyrics && !item.mediaId.startsWith("remote:")) TextButton(onClick = onImportLyrics) { Text(stringResource(R.string.sonora_import_lyrics_70f35)) }
-                }
                 }
             }
         }

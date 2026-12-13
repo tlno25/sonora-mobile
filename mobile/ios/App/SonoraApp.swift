@@ -943,6 +943,17 @@ struct LibraryView: View {
 
     private var libraryList: some View {
             List {
+                if browse == "Search" || isLibraryPage || browse == "Recents" {
+                    HStack(spacing: 10) {
+                        SonoraIcon(name: "search").foregroundStyle(palette.muted)
+                        TextField("Search music", text: $query)
+                            .autocorrectionDisabled()
+                        if !query.isEmpty {
+                            Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                                .buttonStyle(.plain).accessibilityLabel("Clear")
+                        }
+                    }
+                }
                 if isLibraryPage && sizeClass != .regular {
                 Section {
                     Picker("Library", selection: Binding(get: { browse }, set: { browse = $0; selectedPlaylist = nil; selectedGroup = nil })) {
@@ -1144,7 +1155,6 @@ struct LibraryView: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(palette.background)
-            .searchable(text: $query, prompt: "Search music")
     }
 
     var body: some View {
