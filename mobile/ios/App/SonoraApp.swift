@@ -801,6 +801,7 @@ struct LibraryView: View {
     @State private var showQueueSheet = false
     @State private var clearHistory = false
     @AppStorage("sonora.appearance") private var appearance = "System"
+    @AppStorage("sonora.iconPack") private var iconPack = "lucide"
     @AppStorage("sonora.adaptiveTheme") private var adaptiveTheme = false
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.colorScheme) private var colorScheme
@@ -1236,6 +1237,12 @@ struct LibraryView: View {
                                 ForEach(["System","Light","Dark"], id: \.self) { Text(LocalizedStringKey($0)).tag($0) }
                                 ForEach(SonoraPresets.all, id: \.id) { item in Text(item.name).tag("preset:" + item.id) }
                             }
+                            Picker("Icon pack", selection: $iconPack) {
+                                Text("Lucide").tag("lucide")
+                                Text("Iconoir").tag("iconoir")
+                                Text("Remix").tag("remix")
+                                Text("Solar").tag("solar")
+                            }
                             Toggle("Adaptive artwork theme", isOn: $adaptiveTheme).disabled(preset != nil)
                             Text("Liquid Glass on iOS 26 and later").foregroundStyle(.secondary)
                         }
@@ -1272,6 +1279,7 @@ struct LibraryView: View {
         }.onOpenURL { spotify.handleURL($0) }
             .onChange(of: scenePhase) { _, phase in spotify.phaseChanged(phase) }
             .environment(\.sonoraArtworkColors, artworkColors)
+            .environment(\.sonoraIconPack, iconPack)
             .preferredColorScheme(appearance == "System" ? nil : (effectiveDark ? .dark : .light))
     }
 

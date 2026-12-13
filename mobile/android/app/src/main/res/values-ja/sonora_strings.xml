@@ -145,4 +145,5 @@
     <string name="radio_play">再生</string>
     <string name="radio_delete">削除</string>
     <string name="radio_close">完了</string>
+    <string name="sonora_icon_pack">アイコンパック</string>
 </resources>

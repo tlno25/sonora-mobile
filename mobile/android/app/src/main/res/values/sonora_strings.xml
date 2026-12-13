@@ -145,4 +145,5 @@
     <string name="radio_play">Play</string>
     <string name="radio_delete">Delete</string>
     <string name="radio_close">Done</string>
+    <string name="sonora_icon_pack">Icon pack</string>
 </resources>

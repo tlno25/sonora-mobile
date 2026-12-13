@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import io.github.tlno25.sonora.core.themePresets
 import androidx.compose.ui.Modifier
@@ -64,7 +66,9 @@ internal fun coverTheme(bitmap: Bitmap?): ArtworkTheme? {
     } finally { if (small !== bitmap) small.recycle() }
 }
 
-@Composable internal fun SonoraTheme(appearance: String = "System", artwork: ArtworkTheme? = null, content: @Composable () -> Unit) {
+private val LocalIconPack = staticCompositionLocalOf { "lucide" }
+
+@Composable internal fun SonoraTheme(appearance: String = "System", artwork: ArtworkTheme? = null, iconPack: String = "lucide", content: @Composable () -> Unit) {
     val t = Typography()
     val preset = remember(appearance) { if (appearance.startsWith("preset:")) themePresets().firstOrNull { "preset:" + it.id == appearance } else null }
     val night = preset?.dark ?: (appearance == "Dark" || (appearance != "Light" && isSystemInDarkTheme()))
@@ -93,12 +97,14 @@ internal fun coverTheme(bitmap: Bitmap?): ArtworkTheme? {
             titleSmall = t.titleSmall.copy(fontFamily = inter), bodyLarge = t.bodyLarge.copy(fontFamily = inter),
             bodyMedium = t.bodyMedium.copy(fontFamily = inter), bodySmall = t.bodySmall.copy(fontFamily = inter),
             labelLarge = t.labelLarge.copy(fontFamily = inter), labelMedium = t.labelMedium.copy(fontFamily = inter),
-            labelSmall = t.labelSmall.copy(fontFamily = inter)), content = content)
+            labelSmall = t.labelSmall.copy(fontFamily = inter)), content = {
+            CompositionLocalProvider(LocalIconPack provides iconPack, content = content)
+        })
 }
 
 @Composable internal fun SonoraIcon(@DrawableRes icon: Int, label: String? = null, modifier: Modifier = Modifier.size(20.dp),
     tint: Color = LocalContentColor.current) {
-    Icon(painterResource(icon), contentDescription = label?.let { sonoraLabel(it) }, modifier = modifier, tint = tint)
+    Icon(painterResource(iconForPack(icon, LocalIconPack.current)), contentDescription = label?.let { sonoraLabel(it) }, modifier = modifier, tint = tint)
 }
 
 @Composable internal fun TransportButton(@DrawableRes icon: Int, label: String, enabled: Boolean = true, onClick: () -> Unit) {

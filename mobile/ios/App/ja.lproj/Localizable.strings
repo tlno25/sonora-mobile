@@ -141,3 +141,5 @@
 "Station name" = "放送局名";
 "Add station" = "放送局を追加";
 "Could not update radio stations. Check the name and stream address." = "放送局を更新できませんでした。名前とストリームの URL を確認してください。";
+
+"Icon pack" = "アイコンパック";

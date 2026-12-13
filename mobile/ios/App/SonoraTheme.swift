@@ -53,11 +53,21 @@ enum ArtworkThemeDecoder {
     }
 }
 
+private struct SonoraIconPackKey: EnvironmentKey { static let defaultValue = "lucide" }
+extension EnvironmentValues {
+    var sonoraIconPack: String {
+        get { self[SonoraIconPackKey.self] }
+        set { self[SonoraIconPackKey.self] = newValue }
+    }
+}
+
 struct SonoraIcon: View {
+    @Environment(\.sonoraIconPack) private var iconPack
     let name: String
     var size: CGFloat = 20
     var body: some View {
-        Image("sonora_" + name.replacingOccurrences(of: "-", with: "_"))
+        let prefix = ["iconoir", "remix", "solar"].contains(iconPack) && name != "brand" ? iconPack + "_" : ""
+        Image("sonora_" + prefix + name.replacingOccurrences(of: "-", with: "_"))
             .renderingMode(.template).resizable().scaledToFit().frame(width: size, height: size)
             .accessibilityHidden(true)
     }

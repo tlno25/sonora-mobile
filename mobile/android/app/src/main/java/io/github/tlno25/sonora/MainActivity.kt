@@ -14,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -65,6 +66,7 @@ class MainActivity : ComponentActivity() {
     private var connectionError by mutableStateOf<String?>(null)
     private var connected by mutableStateOf(false)
     private var appearance by mutableStateOf("System")
+    private var iconPack by mutableStateOf("lucide")
     private var adaptiveTheme by mutableStateOf(false)
     private var replayGain by mutableStateOf(false)
     private var currentTheme by mutableStateOf<io.github.tlno25.sonora.core.ArtworkTheme?>(null)
@@ -72,6 +74,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         appearance = getPreferences(MODE_PRIVATE).getString("appearance", "System") ?: "System"
+        iconPack = getPreferences(MODE_PRIVATE).getString("iconPack", "lucide") ?: "lucide"
         adaptiveTheme = getPreferences(MODE_PRIVATE).getBoolean("adaptiveTheme", false)
         replayGain = getSharedPreferences("audio", MODE_PRIVATE).getBoolean("replayGain", false)
         controllerFuture = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java))).buildAsync()
@@ -82,7 +85,7 @@ class MainActivity : ComponentActivity() {
             } catch (e: Exception) { connectionError = e.localizedMessage ?: "Playback service unavailable" }
         }, ContextCompat.getMainExecutor(this))
         setContent {
-            SonoraTheme(appearance, currentTheme.takeIf { adaptiveTheme }) {
+            SonoraTheme(appearance, currentTheme.takeIf { adaptiveTheme }, iconPack) {
                 val lightBars = MaterialTheme.colorScheme.background.luminance() > 0.5f
                 SideEffect {
                     WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -719,6 +722,15 @@ class MainActivity : ComponentActivity() {
                             adaptiveTheme = it
                             getPreferences(MODE_PRIVATE).edit().putBoolean("adaptiveTheme", it).apply()
                         })
+                    }
+                    Text(stringResource(R.string.sonora_icon_pack), style = MaterialTheme.typography.titleMedium)
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for ((key, label) in listOf("lucide" to "Lucide", "iconoir" to "Iconoir", "remix" to "Remix", "solar" to "Solar")) {
+                            FilterChip(selected = iconPack == key, onClick = {
+                                iconPack = key
+                                getPreferences(MODE_PRIVATE).edit().putString("iconPack", key).apply()
+                            }, label = { Text(label) })
+                        }
                     }
                     Text(stringResource(R.string.sonora_playback_2db1d), style = MaterialTheme.typography.titleMedium)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {

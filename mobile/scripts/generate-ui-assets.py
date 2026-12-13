@@ -1,4 +1,4 @@
-"""Generate platform resources directly from the upstream Lucide icon pack.
+"""Generate platform resources directly from the upstream icon packs.
 
 Run on CI with the rest of the mobile build. Source SVGs stay in assets/icons.
 """
@@ -33,6 +33,9 @@ def path_data(element):
     if kind == "circle":
         x,y,r = n("cx"),n("cy"),n("r")
         return f"M{x-r},{y} A{r},{r} 0 1,0 {x+r},{y} A{r},{r} 0 1,0 {x-r},{y} Z"
+    if kind == "ellipse":
+        x,y,rx,ry = n("cx"),n("cy"),n("rx"),n("ry")
+        return f"M{x-rx},{y} A{rx},{ry} 0 1,0 {x+rx},{y} A{rx},{ry} 0 1,0 {x-rx},{y} Z"
     if kind == "line":
         return f'M{n("x1")},{n("y1")} L{n("x2")},{n("y2")}'
     if kind in ("polygon","polyline"):
@@ -51,13 +54,34 @@ def path_data(element):
 def vector(source, target, size=24):
     svg = ET.fromstring(source)
     out = ET.Element("vector", {a("width"):f"{size}dp",a("height"):f"{size}dp",a("viewportWidth"):svg.get("width","24"),a("viewportHeight"):svg.get("height","24")})
-    for element in svg:
-        fill = element.get("fill", svg.get("fill","none"))
-        stroke = element.get("stroke",svg.get("stroke","none"))
+    style_keys = ("fill","stroke","stroke-width","stroke-linecap","stroke-linejoin","fill-rule","fill-opacity","stroke-opacity","opacity")
+    def emit(element, parent, inherited):
+        style = dict(inherited)
+        style.update({key:element.attrib[key] for key in style_keys if key in element.attrib})
+        kind = element.tag.split("}")[-1]
+        transform = element.get("transform")
+        if transform:
+            if transform != "translate(24 0) scale(-1 1)":
+                raise ValueError(f"Unsupported transform {transform}")
+            parent = ET.SubElement(parent,"group",{a("translateX"):"24",a("scaleX"):"-1"})
+        if kind in ("svg","g"):
+            for child in element:
+                emit(child,parent,style)
+            return
+        fill = style.get("fill","none")
+        stroke = style.get("stroke","none")
         attrs = {a("pathData"):path_data(element),a("fillColor"):"#00000000" if fill=="none" else ("#FFFFFFFF" if fill=="white" else "#FF000000")}
+        if style.get("fill-rule") == "evenodd":
+            attrs[a("fillType")] = "evenOdd"
         if stroke != "none":
-            attrs.update({a("strokeColor"):"#FF000000",a("strokeWidth"):element.get("stroke-width",svg.get("stroke-width","2")),a("strokeLineCap"):"round",a("strokeLineJoin"):"round"})
-        ET.SubElement(out,"path",attrs)
+            attrs.update({a("strokeColor"):"#FF000000",a("strokeWidth"):style.get("stroke-width","2"),
+                a("strokeLineCap"):style.get("stroke-linecap","round"),
+                a("strokeLineJoin"):style.get("stroke-linejoin","round")})
+        for prefix, key in (("fill","fill-opacity"),("stroke","stroke-opacity")):
+            if key in style or "opacity" in style:
+                attrs[a(prefix+"Alpha")] = str(float(style.get(key,"1"))*float(style.get("opacity","1")))
+        ET.SubElement(parent,"path",attrs)
+    emit(svg,out,{})
     ET.ElementTree(out).write(target,encoding="utf-8",xml_declaration=True)
 
 def ios_asset(source, directory):
@@ -111,14 +135,19 @@ elif platform == "ios":
     (dest/"Contents.json").write_text('{"info":{"author":"xcode","version":1}}')
 else:
     raise SystemExit("Expected android or ios")
-for name in names:
-    original = "rotate-ccw-clock" if name == "history" else name
-    source = (root/"assets/icons/lucide"/f"{original}.svg").read_text()
-    key = "sonora_"+name.replace("-","_")
-    if platform == "android":
-        vector(source,dest/f"{key}.xml")
-    else:
-        ios_asset(source,dest/f"{key}.imageset")
+for pack in ("lucide","iconoir","remix","solar"):
+    for name in names:
+        original = "rotate-ccw-clock" if name == "history" else name
+        asset = root/"assets/icons"/pack/f"{original}.svg"
+        if not asset.exists():
+            # Match desktop fallback when the selected pack has no override.
+            asset = root/"assets/icons/lucide"/f"{original}.svg"
+        source = asset.read_text()
+        key = "sonora_"+("" if pack=="lucide" else pack+"_")+name.replace("-","_")
+        if platform == "android":
+            vector(source,dest/f"{key}.xml")
+        else:
+            ios_asset(source,dest/f"{key}.imageset")
 source = (root/"assets/icons/common/sonora.svg").read_text()
 if platform == "android":
     vector(source,dest/"sonora_brand.xml")
