@@ -1,3 +1,4 @@
+mod downloads;
 mod server_browse;
 mod state_db;
 mod adaptive_theme;

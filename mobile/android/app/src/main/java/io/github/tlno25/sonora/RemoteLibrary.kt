@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import io.github.tlno25.sonora.core.RemoteTrack
+import io.github.tlno25.sonora.core.LocalTrack
 import io.github.tlno25.sonora.core.BrowseKind
 import io.github.tlno25.sonora.core.RemoteCollection
 import io.github.tlno25.sonora.core.ServerSession
@@ -68,6 +69,7 @@ internal class RemoteLibrary private constructor(context: Context) {
     val pageNumber get() = cursors.size
     var busy by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
+    var notice by mutableStateOf<String?>(null)
 
     suspend fun connect() {
         val credentials = ServerCredentials(server.trim(), username, password, provider.name)
@@ -156,6 +158,11 @@ internal class RemoteLibrary private constructor(context: Context) {
         }
     }
 
+    suspend fun download(track: RemoteTrack, directory: String): LocalTrack {
+        val active = checkNotNull(session) { "Server is disconnected" }
+        return withContext(Dispatchers.IO) { active.downloadTrack(directory, track) }
+    }
+
     suspend fun prepare(): List<MediaItem> {
         val active = checkNotNull(session) { "Server is disconnected" }
         val rows = tracks
@@ -180,18 +187,22 @@ internal class RemoteLibrary private constructor(context: Context) {
         tracks = emptyList()
         password = ""
         error = null
+        notice = null
     }
 }
 
 @Composable
 internal fun RemoteLibraryDialog(model: RemoteLibrary, onClose: () -> Unit,
-    onPlay: (List<MediaItem>, Int) -> Unit, onDisconnect: () -> Unit) {
+    onPlay: (List<MediaItem>, Int) -> Unit, onDisconnect: () -> Unit,
+    directory: String, onDownloaded: (LocalTrack) -> Unit) {
     val scope = rememberCoroutineScope()
     var favoriteTarget by remember { mutableStateOf<RemoteTrack?>(null) }
+    var downloadTarget by remember { mutableStateOf<RemoteTrack?>(null) }
     fun run(action: suspend () -> Unit) {
         if (model.busy) return
         model.busy = true
         model.error = null
+        model.notice = null
         scope.launch {
             try { action() }
             catch (e: CancellationException) { throw e }
@@ -275,7 +286,7 @@ internal fun RemoteLibraryDialog(model: RemoteLibrary, onClose: () -> Unit,
                                     }
                                 }
                                 IconButton(enabled = !model.busy, onClick = { favoriteTarget = track }) {
-                                    SonoraIcon(R.drawable.sonora_heart, "Server favorite")
+                                    SonoraIcon(R.drawable.sonora_ellipsis, "Track actions")
                                 }
                             }
                         }
@@ -283,6 +294,7 @@ internal fun RemoteLibraryDialog(model: RemoteLibrary, onClose: () -> Unit,
                 }
                 if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 model.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                model.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
         },
         confirmButton = { TextButton(enabled = !model.busy, onClick = onClose) { Text("Close") } },
@@ -296,8 +308,27 @@ internal fun RemoteLibraryDialog(model: RemoteLibrary, onClose: () -> Unit,
     favoriteTarget?.let { track ->
         AlertDialog(onDismissRequest = { favoriteTarget = null },
             title = { Text(track.title) },
-            text = { Text("Change this song’s favorite status on the music server.") },
-            confirmButton = { TextButton(onClick = { favoriteTarget = null; run { model.favorite(track,true) } }) { Text("Favorite") } },
-            dismissButton = { TextButton(onClick = { favoriteTarget = null; run { model.favorite(track,false) } }) { Text("Remove favorite") } })
+            text = {
+                Column {
+                    TextButton(onClick = { favoriteTarget = null; run { model.favorite(track,true) } }) { Text("Favorite on server") }
+                    TextButton(onClick = { favoriteTarget = null; run { model.favorite(track,false) } }) { Text("Remove server favorite") }
+                    TextButton(onClick = { favoriteTarget = null; downloadTarget = track }) { Text("Save offline copy") }
+                }
+            },
+            confirmButton = { TextButton(onClick = { favoriteTarget = null }) { Text("Cancel") } })
+    }
+    downloadTarget?.let { track ->
+        AlertDialog(onDismissRequest = { downloadTarget = null },
+            title = { Text("Save offline copy?") },
+            text = { Text("Download this song from your personal music server into the local library. Up to 256 MiB per song. Only save music you are authorized to keep.") },
+            confirmButton = { TextButton(onClick = {
+                downloadTarget = null
+                run {
+                    val added = model.download(track, directory)
+                    onDownloaded(added)
+                    model.notice = "Saved to local library: " + added.title
+                }
+            }) { Text("Download") } },
+            dismissButton = { TextButton(onClick = { downloadTarget = null }) { Text("Cancel") } })
     }
 }

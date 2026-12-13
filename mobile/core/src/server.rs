@@ -417,6 +417,11 @@ impl ServerSession {
             Backend::Plex(s) => subsonic::runtime()?.block_on(s.set_favorite(&id,saved,true)),
         }
     }
+    /// An explicit user-requested offline copy. Signed URLs are kept in memory.
+    pub fn download_track(&self, directory: String, track: RemoteTrack) -> Result<crate::LocalTrack, CoreError> {
+        let stream=self.stream_url(track.id)?;
+        crate::downloads::download(directory,stream,track.title)
+    }
     pub fn stream_url(&self, id: String) -> Result<String, CoreError> {
         match &self.backend {
             Backend::Subsonic(s) => s.stream_url(id),

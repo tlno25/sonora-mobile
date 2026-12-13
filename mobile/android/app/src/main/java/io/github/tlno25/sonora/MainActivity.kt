@@ -784,6 +784,9 @@ class MainActivity : ComponentActivity() {
                 if (selected >= 0) order.drop(selected + 1).sortedDescending().forEach { player.removeMediaItem(it) }
             })
         if (showRemote) RemoteLibraryDialog(remote, onClose = { showRemote = false },
+            directory = filesDir.absolutePath, onDownloaded = { added ->
+                tracks = (tracks.filterNot { it.id == added.id } + added).sortedBy { it.title.lowercase() }
+            },
             onPlay = { items, index ->
                 player.setMediaItems(items, index, 0L)
                 player.prepare()

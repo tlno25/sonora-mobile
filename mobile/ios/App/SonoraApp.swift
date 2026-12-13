@@ -519,6 +519,12 @@ final class Library: NSObject, ObservableObject {
         } catch { failure = error.localizedDescription }
     }
 
+    func addDownloadedTrack(_ track: LocalTrack) {
+        tracks.removeAll { $0.id == track.id }
+        tracks.append(track)
+        tracks.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+    }
+
     func importAudio(_ sources: [URL]) async {
         guard let directory, !loading, !sources.isEmpty else { return }
         loading = true

@@ -29,6 +29,7 @@ final class RemoteLibrary: ObservableObject {
     var pageNumber: Int { cursors.count }
     @Published private(set) var busy = false
     @Published var failure: String?
+    @Published private(set) var notice: String?
 
     func refreshSavedAccount() async {
         do {
@@ -162,6 +163,22 @@ final class RemoteLibrary: ObservableObject {
         } catch { failure = "Could not update server favorite." }
     }
 
+    func download(_ track: RemoteTrack, directory: String) async -> LocalTrack? {
+        guard let session, !busy else { return nil }
+        busy = true
+        failure = nil
+        notice = nil
+        defer { busy = false }
+        do {
+            let added = try await Task.detached { try session.downloadTrack(directory: directory, track: track) }.value
+            notice = "Saved to local library: " + added.title
+            return added
+        } catch {
+            failure = "Could not save offline audio. Check the server connection and available storage."
+            return nil
+        }
+    }
+
     func prepare() async -> [PlaybackEntry]? {
         guard let session, !busy else { return nil }
         busy = true
@@ -188,6 +205,7 @@ final class RemoteLibrary: ObservableObject {
         guard !busy else { return }
         session = nil
         resetBrowse()
+        notice = nil
         tracks = []
         password = ""
         failure = nil
@@ -198,6 +216,7 @@ struct RemoteLibraryView: View {
     @ObservedObject var model: RemoteLibrary
     @ObservedObject var library: Library
     @Environment(\.dismiss) private var dismiss
+    @State private var downloadTarget: RemoteTrack?
 
     private func label(_ kind: BrowseKind) -> String {
         switch kind {
@@ -301,6 +320,8 @@ struct RemoteLibraryView: View {
                             .contextMenu {
                                 Button("Favorite on server", systemImage: "heart") { Task { await model.favorite(track, saved: true) } }
                                 Button("Remove server favorite", systemImage: "heart.slash") { Task { await model.favorite(track, saved: false) } }
+                                Button("Save offline copy", systemImage: "arrow.down.circle") { downloadTarget = track }
+                                    .disabled(library.artworkDirectory == nil)
                             }
                         }
                     }
@@ -314,7 +335,21 @@ struct RemoteLibraryView: View {
                 }
                 if model.busy { ProgressView() }
                 if let failure = model.failure { Text(failure).foregroundStyle(.red) }
+                if let notice = model.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
             }
+            .confirmationDialog("Save offline copy?", isPresented: Binding(get: { downloadTarget != nil }, set: { if !$0 { downloadTarget = nil } }),
+                titleVisibility: .visible, presenting: downloadTarget) { track in
+                    Button("Download") {
+                        Task {
+                            guard let directory = library.artworkDirectory,
+                                  let added = await model.download(track, directory: directory) else { return }
+                            library.addDownloadedTrack(added)
+                        }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: { _ in
+                    Text("Download this song from your personal music server into the local library. Up to 256 MiB per song. Only save music you are authorized to keep.")
+                }
             .task { await model.refreshSavedAccount() }
             .navigationTitle("Music server")
             .toolbar { Button("Done") { dismiss() }.disabled(model.busy) }

@@ -37,7 +37,7 @@ fn safe_name(name: &str) -> String {
     }
 }
 
-fn describe(id: String, path: PathBuf) -> LocalTrack {
+pub(crate) fn describe(id: String, path: PathBuf) -> LocalTrack {
     let fallback = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let tagged = Probe::open(&path).ok()
         .and_then(|probe| probe.options(ParseOptions::new().read_cover_art(false)).read().ok());

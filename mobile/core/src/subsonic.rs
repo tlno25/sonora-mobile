@@ -48,6 +48,10 @@ pub(crate) fn runtime() -> Result<&'static Runtime, CoreError> {
 }
 
 pub(crate) fn secure_http() -> Result<reqwest::Client, CoreError> {
+    secure_http_with_timeout(Duration::from_secs(15))
+}
+
+pub(crate) fn secure_http_with_timeout(timeout: Duration) -> Result<reqwest::Client, CoreError> {
     // Use public WebPKI roots instead of depending on an Android Java TLS verifier from Rust.
     // Keep verification enabled and refuse cross-origin and insecure redirects.
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -59,7 +63,7 @@ pub(crate) fn secure_http() -> Result<reqwest::Client, CoreError> {
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .referer(false)
-        .timeout(Duration::from_secs(15))
+        .timeout(timeout)
         .build().map_err(|_| network("Unable to initialize secure networking."))
 }
 
