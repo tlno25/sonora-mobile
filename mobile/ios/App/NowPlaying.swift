@@ -140,6 +140,7 @@ struct NowPlayingView: View {
                                 SonoraIcon(name: library.playing ? "pause-filled" : "play-filled", size: 38)
                                     .frame(width: 64,height: 56).sonoraGlass(radius: 28, interactive: true)
                             }.accessibilityLabel(library.playing ? "Pause" : "Play")
+                                .accessibilityIdentifier("expanded-play-pause")
                             Button { library.next() } label: {
                                 SonoraIcon(name: "skip-forward", size: 26)
                             }.disabled(!library.hasNext).accessibilityLabel("Next")

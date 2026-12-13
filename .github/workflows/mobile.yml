@@ -15,6 +15,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
+      - name: Test audit policy
+        run: python3 mobile/scripts/test-check-osv-report.py
       - name: Audit locked Rust dependencies with OSV
         run: |
           scanner="$RUNNER_TEMP/osv-scanner"
@@ -22,7 +24,9 @@ jobs:
           echo "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8  $scanner" | sha256sum --check
           chmod +x "$scanner"
           mkdir -p "$RUNNER_TEMP/sonora-audit"
-          "$scanner" scan source --lockfile=mobile/core/Cargo.lock --format=json > "$RUNNER_TEMP/sonora-audit/osv.json"
+          status=0
+          "$scanner" scan source --lockfile=mobile/core/Cargo.lock --format=json > "$RUNNER_TEMP/sonora-audit/osv.json" || status=$?
+          python3 mobile/scripts/check-osv-report.py "$RUNNER_TEMP/sonora-audit/osv.json" "$status"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:

@@ -13,7 +13,6 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import androidx.media3.common.Player
-import androidx.media3.common.MediaItem
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import io.github.tlno25.sonora.core.PlaybackSnapshot
@@ -179,16 +178,48 @@ class PlaybackSmokeInstrumentation {
                 try {
                     val track = importLocalTrack(directory, file.absolutePath, "Codec.$extension")
                     check(track.durationMs in 3800uL..4300uL) { "$extension metadata duration" }
+                    // A MediaController submits asynchronous commands to the service.
+                    // Do not overlap decoder teardown with preparation of the next format.
                     main {
-                        controller.setMediaItem(MediaItem.Builder().setMediaId(track.id).build())
+                        controller.pause()
+                        controller.stop()
+                        controller.clearMediaItems()
+                        controller.repeatMode = Player.REPEAT_MODE_OFF
+                        controller.shuffleModeEnabled = false
+                    }
+                    until("$extension previous queue released") {
+                        main { controller.mediaItemCount == 0 && controller.playbackState == Player.STATE_IDLE &&
+                            !controller.playWhenReady && !controller.isPlaying &&
+                            controller.repeatMode == Player.REPEAT_MODE_OFF && !controller.shuffleModeEnabled }
+                    }
+                    main {
+                        controller.setMediaItem(track.mediaItem())
                         controller.prepare()
-                        controller.play()
                     }
-                    until("$extension decoder") {
-                        main { controller.currentMediaItem?.mediaId == track.id &&
-                            controller.playbackState == Player.STATE_READY && controller.isPlaying && controller.currentPosition >= 200 }
+                    until("$extension decoder prepared", timeout = 30_000) {
+                        main {
+                            controller.playerError?.let { throw IllegalStateException("$extension prepare: ${it.errorCodeName}", it) }
+                            controller.currentMediaItem?.mediaId == track.id && controller.playbackState == Player.STATE_READY
+                        }
                     }
-                    main { controller.stop(); controller.clearMediaItems() }
+                    main { controller.play() }
+                    try {
+                        until("$extension decoder clock", timeout = 30_000) {
+                            main {
+                                controller.playerError?.let { throw IllegalStateException("$extension playback: ${it.errorCodeName}", it) }
+                                controller.currentMediaItem?.mediaId == track.id &&
+                                    controller.playbackState == Player.STATE_READY && controller.isPlaying && controller.currentPosition >= 200
+                            }
+                        }
+                    } finally {
+                        main {
+                            android.util.Log.i("SonoraSmoke", "$extension state=${controller.playbackState}, playWhenReady=${controller.playWhenReady}, playing=${controller.isPlaying}, suppression=${controller.playbackSuppressionReason}, position=${controller.currentPosition}, buffered=${controller.bufferedPosition}, error=${controller.playerError?.errorCodeName}")
+                        }
+                    }
+                    main { controller.pause(); controller.stop(); controller.clearMediaItems() }
+                    until("$extension queue cleared") {
+                        main { controller.mediaItemCount == 0 && controller.playbackState == Player.STATE_IDLE && !controller.playWhenReady }
+                    }
                 } finally { file.delete() }
             }
         } catch (error: Throwable) {

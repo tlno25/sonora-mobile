@@ -29,8 +29,13 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(player.waitForExistence(timeout: 10))
         player.tap()
         XCTAssertTrue(app.navigationBars["Now playing"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["Play"].firstMatch.isHittable)
+        let transport = app.buttons["expanded-play-pause"].firstMatch
+        XCTAssertTrue(transport.waitForExistence(timeout: 10), app.debugDescription)
+        // The presentation animation may not have finished when its navigation bar appears.
+        let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: transport)
+        let result = XCTWaiter.wait(for: [hittable], timeout: 10)
         screenshot("now-playing")
+        XCTAssertEqual(result, .completed, app.debugDescription)
 
         let queue = app.buttons["Queue"].firstMatch
         XCTAssertTrue(queue.exists)

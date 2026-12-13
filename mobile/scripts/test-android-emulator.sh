@@ -18,7 +18,7 @@ collect() {
       rm -f "$destination/$name.png"
     fi
   done
-  adb logcat -d -s SonoraSmoke AndroidRuntime > "$destination/logcat.txt" || true
+  adb logcat -d -s SonoraSmoke AndroidRuntime ExoPlayerImplInternal MediaCodecAudioRenderer MediaCodecRenderer AudioTrack AudioSink AudioFlinger CCodec > "$destination/logcat.txt" || true
 }
 trap 'collect; adb shell wm size reset; adb shell wm density reset' EXIT
 run_layout() {
