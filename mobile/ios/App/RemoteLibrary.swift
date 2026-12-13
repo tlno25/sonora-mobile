@@ -267,7 +267,7 @@ struct RemoteLibraryView: View {
                         ScrollView(.horizontal) {
                             HStack {
                                 ForEach([BrowseKind.songs,.albums,.artists,.playlists,.favorites], id: \.self) { kind in
-                                    Button(label(kind)) { Task { await model.browse(kind) } }
+                                    Button(LocalizedStringKey(label(kind))) { Task { await model.browse(kind) } }
                                         .buttonStyle(.bordered)
                                         .tint(model.browseKind == kind ? .accentColor : .secondary)
                                         .disabled(model.busy)

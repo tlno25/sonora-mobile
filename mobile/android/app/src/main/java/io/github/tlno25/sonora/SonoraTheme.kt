@@ -98,7 +98,7 @@ internal fun coverTheme(bitmap: Bitmap?): ArtworkTheme? {
 
 @Composable internal fun SonoraIcon(@DrawableRes icon: Int, label: String? = null, modifier: Modifier = Modifier.size(20.dp),
     tint: Color = LocalContentColor.current) {
-    Icon(painterResource(icon), contentDescription = label, modifier = modifier, tint = tint)
+    Icon(painterResource(icon), contentDescription = label?.let { sonoraLabel(it) }, modifier = modifier, tint = tint)
 }
 
 @Composable internal fun TransportButton(@DrawableRes icon: Int, label: String, enabled: Boolean = true, onClick: () -> Unit) {

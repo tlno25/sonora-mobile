@@ -551,6 +551,9 @@ mod tests {
                 write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
             }
         });
+        // The fixture uses loopback HTTP, but reqwest still initializes its TLS backend.
+        // Install explicitly instead of relying on another parallel test to run first.
+        let _ = rustls::crypto::ring::default_provider().install_default();
         subsonic::runtime().unwrap().block_on(async {
             let client=HttpServer {base:format!("http://{addr}"),
                 http:reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap(),

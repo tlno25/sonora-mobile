@@ -92,6 +92,10 @@ class PlaybackSmokeInstrumentation {
         val link = io.github.tlno25.sonora.core.parseServiceLink("spotify:track:0123456789012345678901")
         check(link.provider == io.github.tlno25.sonora.core.PublicProvider.SPOTIFY)
         val context = targetContext
+        val japanese = android.content.res.Configuration(context.resources.configuration).apply { setLocale(java.util.Locale.JAPANESE) }
+        val ja = context.createConfigurationContext(japanese)
+        check(ja.getString(R.string.sonora_settings_74a88) == "設定")
+        check(ja.getString(R.string.sonora_library_dc20b) == "ライブラリ")
         val directory = context.filesDir.absolutePath
         val wave = File(context.cacheDir, "ci-tone.wav")
         makeWave(wave)
@@ -104,6 +108,7 @@ class PlaybackSmokeInstrumentation {
             trackIds = listOf(first.id, second.id), shuffleOrder = listOf(second.id, first.id),
             selectedId = second.id, positionMs = 2000uL, shuffle = true, repeatMode = 1.toUByte()
         ))
+        val startup = SystemClock.elapsedRealtime()
         val scenario = ActivityScenario.launch<MainActivity>(Intent(Intent.ACTION_MAIN).apply {
             component = ComponentName(context, MainActivity::class.java)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -120,6 +125,7 @@ class PlaybackSmokeInstrumentation {
                 }
             }
             awaitTag("home-heading")
+            android.util.Log.i("SonoraSmoke", "Home ready in ${SystemClock.elapsedRealtime() - startup} ms (CI emulator)")
             capture("home")
             // Use Compose's own semantics tree rather than Android's merged
             // AccessibilityNodeInfo text lookup, which is not a UI test contract.

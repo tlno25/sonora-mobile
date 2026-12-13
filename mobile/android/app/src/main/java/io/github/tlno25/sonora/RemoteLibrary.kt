@@ -2,6 +2,7 @@ package io.github.tlno25.sonora
 
 import android.net.Uri
 import android.content.Context
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -212,15 +213,15 @@ internal fun RemoteLibraryDialog(model: RemoteLibrary, onClose: () -> Unit,
     }
     AlertDialog(
         onDismissRequest = { if (!model.busy) onClose() },
-        title = { Text("Music server") },
+        title = { Text(stringResource(R.string.sonora_music_server_2958d)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (model.session == null) {
-                    Text("Connect to your own HTTPS music server.")
+                    Text(stringResource(R.string.sonora_connect_to_your_own_https_music_server_b170b))
                     if (model.savedAccount) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            TextButton(enabled = !model.busy, onClick = { run { model.reconnect() } }) { Text("Reconnect saved") }
-                            TextButton(enabled = !model.busy, onClick = { run { model.forgetSaved() } }) { Text("Forget") }
+                            TextButton(enabled = !model.busy, onClick = { run { model.reconnect() } }) { Text(stringResource(R.string.sonora_reconnect_saved_f4faf)) }
+                            TextButton(enabled = !model.busy, onClick = { run { model.forgetSaved() } }) { Text(stringResource(R.string.sonora_forget_a6bd4)) }
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -233,34 +234,34 @@ internal fun RemoteLibraryDialog(model: RemoteLibrary, onClose: () -> Unit,
                     OutlinedTextField(model.server, { model.server = it }, enabled = !model.busy,
                         singleLine = true, label = { Text("https://server.example") })
                     if (model.provider != ServerKind.PLEX) OutlinedTextField(model.username, { model.username = it }, enabled = !model.busy,
-                        singleLine = true, label = { Text("Username") })
+                        singleLine = true, label = { Text(stringResource(R.string.sonora_username_e3b89)) })
                     OutlinedTextField(model.password, { model.password = it }, enabled = !model.busy,
                         singleLine = true, visualTransformation = PasswordVisualTransformation(), label = { Text(if (model.provider == ServerKind.PLEX) "Plex access token" else "Password") })
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         Checkbox(checked = model.rememberAccount, onCheckedChange = { model.rememberAccount = it }, enabled = !model.busy)
-                        Text("Remember account on this device")
+                        Text(stringResource(R.string.sonora_remember_account_on_this_device_5e4b0))
                     }
                     Button(enabled = !model.busy && model.server.isNotBlank() && (model.provider == ServerKind.PLEX || model.username.isNotBlank()) && model.password.isNotEmpty(),
-                        onClick = { run { model.connect() } }) { Text("Connect") }
+                        onClick = { run { model.connect() } }) { Text(stringResource(R.string.sonora_connect_1a230)) }
                 } else {
-                    if (model.savedAccount) TextButton(enabled = !model.busy, onClick = { run { model.forgetSaved() } }) { Text("Forget saved account") }
+                    if (model.savedAccount) TextButton(enabled = !model.busy, onClick = { run { model.forgetSaved() } }) { Text(stringResource(R.string.sonora_forget_saved_account_7cd12)) }
                     OutlinedTextField(model.query, { model.query = it }, enabled = !model.busy,
-                        singleLine = true, label = { Text("Search server") })
-                    Button(enabled = !model.busy && model.query.isNotBlank(), onClick = { run { model.search() } }) { Text("Search") }
+                        singleLine = true, label = { Text(stringResource(R.string.sonora_search_server_d5bab)) })
+                    Button(enabled = !model.busy && model.query.isNotBlank(), onClick = { run { model.search() } }) { Text(stringResource(R.string.sonora_search_49c26)) }
                     androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         itemsIndexed(BrowseKind.entries) { _, kind ->
                             FilterChip(selected = model.browseKind == kind, enabled = !model.busy,
                                 onClick = { run { model.browse(kind) } },
-                                label = { Text(kind.name.lowercase().replaceFirstChar { it.uppercase() }) })
+                                label = { Text(sonoraLabel(kind.name.lowercase().replaceFirstChar { it.uppercase() })) })
                         }
                     }
                     if (model.parents.isNotEmpty()) TextButton(enabled = !model.busy, onClick = { run { model.back() } }) {
                         Text("Back · " + model.parents.last().title, maxLines = 1)
                     }
                     if (model.browseKind != null) Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        TextButton(enabled = !model.busy && model.hasPreviousPage, onClick = { run { model.previousPage() } }) { Text("Previous") }
+                        TextButton(enabled = !model.busy && model.hasPreviousPage, onClick = { run { model.previousPage() } }) { Text(stringResource(R.string.sonora_previous_a57b0)) }
                         Text("Page " + model.pageNumber, modifier = Modifier.weight(1f))
-                        TextButton(enabled = !model.busy && model.nextCursor != null, onClick = { run { model.nextPage() } }) { Text("Next") }
+                        TextButton(enabled = !model.busy && model.nextCursor != null, onClick = { run { model.nextPage() } }) { Text(stringResource(R.string.sonora_next_1ff57)) }
                     }
                     LazyColumn(Modifier.heightIn(max = 300.dp)) {
                         itemsIndexed(model.collections) { _, item ->
@@ -272,7 +273,7 @@ internal fun RemoteLibraryDialog(model: RemoteLibrary, onClose: () -> Unit,
                             }
                         }
                         if (model.browseKind != null && model.tracks.isEmpty() && model.collections.isEmpty()) item {
-                            Text("No items on this page.", style = MaterialTheme.typography.bodySmall)
+                            Text(stringResource(R.string.sonora_no_items_on_this_page_cad4c), style = MaterialTheme.typography.bodySmall)
                         }
                         itemsIndexed(model.tracks) { index, track ->
                             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -297,12 +298,12 @@ internal fun RemoteLibraryDialog(model: RemoteLibrary, onClose: () -> Unit,
                 model.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
         },
-        confirmButton = { TextButton(enabled = !model.busy, onClick = onClose) { Text("Close") } },
+        confirmButton = { TextButton(enabled = !model.busy, onClick = onClose) { Text(stringResource(R.string.sonora_close_7d9eb)) } },
         dismissButton = {
             if (model.session != null) TextButton(enabled = !model.busy, onClick = {
                 model.disconnect()
                 onDisconnect()
-            }) { Text("Disconnect") }
+            }) { Text(stringResource(R.string.sonora_disconnect_acfc5)) }
         }
     )
     favoriteTarget?.let { track ->
@@ -310,17 +311,17 @@ internal fun RemoteLibraryDialog(model: RemoteLibrary, onClose: () -> Unit,
             title = { Text(track.title) },
             text = {
                 Column {
-                    TextButton(onClick = { favoriteTarget = null; run { model.favorite(track,true) } }) { Text("Favorite on server") }
-                    TextButton(onClick = { favoriteTarget = null; run { model.favorite(track,false) } }) { Text("Remove server favorite") }
-                    TextButton(onClick = { favoriteTarget = null; downloadTarget = track }) { Text("Save offline copy") }
+                    TextButton(onClick = { favoriteTarget = null; run { model.favorite(track,true) } }) { Text(stringResource(R.string.sonora_favorite_on_server_3deb4)) }
+                    TextButton(onClick = { favoriteTarget = null; run { model.favorite(track,false) } }) { Text(stringResource(R.string.sonora_remove_server_favorite_b4134)) }
+                    TextButton(onClick = { favoriteTarget = null; downloadTarget = track }) { Text(stringResource(R.string.sonora_save_offline_copy_6538f)) }
                 }
             },
-            confirmButton = { TextButton(onClick = { favoriteTarget = null }) { Text("Cancel") } })
+            confirmButton = { TextButton(onClick = { favoriteTarget = null }) { Text(stringResource(R.string.sonora_cancel_19766)) } })
     }
     downloadTarget?.let { track ->
         AlertDialog(onDismissRequest = { downloadTarget = null },
-            title = { Text("Save offline copy?") },
-            text = { Text("Download this song from your personal music server into the local library. Up to 256 MiB per song. Only save music you are authorized to keep.") },
+            title = { Text(stringResource(R.string.sonora_save_offline_copy_15518)) },
+            text = { Text(stringResource(R.string.sonora_download_this_song_from_your_p_9a12b21b)) },
             confirmButton = { TextButton(onClick = {
                 downloadTarget = null
                 run {
@@ -328,7 +329,7 @@ internal fun RemoteLibraryDialog(model: RemoteLibrary, onClose: () -> Unit,
                     onDownloaded(added)
                     model.notice = "Saved to local library: " + added.title
                 }
-            }) { Text("Download") } },
-            dismissButton = { TextButton(onClick = { downloadTarget = null }) { Text("Cancel") } })
+            }) { Text(stringResource(R.string.sonora_download_d6eaf)) } },
+            dismissButton = { TextButton(onClick = { downloadTarget = null }) { Text(stringResource(R.string.sonora_cancel_19766)) } })
     }
 }

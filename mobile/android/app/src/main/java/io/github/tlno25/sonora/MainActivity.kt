@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
@@ -407,14 +408,14 @@ class MainActivity : ComponentActivity() {
                                 Text("Sonora", style = MaterialTheme.typography.titleLarge)
                             }
                             for ((label, icon) in navItems) {
-                                if (label == "Songs") Text("Library", style = MaterialTheme.typography.labelMedium,
+                                if (label == "Songs") Text(stringResource(R.string.sonora_library_dc20b), style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(12.dp, 18.dp, 12.dp, 4.dp))
-                                NavigationDrawerItem(label = { Text(label) }, selected = browse == label && selectedPlaylist == null,
+                                NavigationDrawerItem(label = { Text(sonoraLabel(label)) }, selected = browse == label && selectedPlaylist == null,
                                     onClick = { navigate(label) }, icon = { SonoraIcon(icon) },
                                     shape = MaterialTheme.shapes.small, modifier = Modifier.height(44.dp))
                             }
                             Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                                Text("Playlists", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                                Text(stringResource(R.string.sonora_playlists_dcd0a), style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
                                 TransportButton(R.drawable.sonora_plus, "New playlist") { playlistName = ""; newPlaylist = true }
                             }
                             for (playlist in playlists) {
@@ -422,7 +423,7 @@ class MainActivity : ComponentActivity() {
                                     onClick = { navigate("Songs"); selectedPlaylist = playlist.id }, icon = { SonoraIcon(R.drawable.sonora_list_music) },
                                     shape = MaterialTheme.shapes.small, modifier = Modifier.height(44.dp))
                             }
-                            NavigationDrawerItem(label = { Text("Settings") }, selected = false, onClick = { showSettings = true },
+                            NavigationDrawerItem(label = { Text(stringResource(R.string.sonora_settings_74a88)) }, selected = false, onClick = { showSettings = true },
                                 icon = { SonoraIcon(R.drawable.sonora_settings) }, shape = MaterialTheme.shapes.small)
                         }
                         VerticalDivider()
@@ -430,7 +431,7 @@ class MainActivity : ComponentActivity() {
             Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 16.dp)) {
                 Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     if (!wide) SonoraIcon(R.drawable.sonora_brand, modifier = Modifier.padding(end = 6.dp).size(24.dp))
-                    Text(group?.first ?: playlists.firstOrNull { it.id == selectedPlaylist }?.name ?: browse,
+                    Text(group?.first ?: playlists.firstOrNull { it.id == selectedPlaylist }?.name ?: sonoraLabel(browse),
                         style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f), maxLines = 1)
                     TransportButton(R.drawable.sonora_panel_right_open, "Queue") {
                         if (workspaceWidth >= 900.dp) showQueueSidebar = !showQueueSidebar else showQueue = true
@@ -439,11 +440,11 @@ class MainActivity : ComponentActivity() {
                     TransportButton(R.drawable.sonora_plus, "Import music", enabled = !loading) { open.launch(arrayOf("audio/*")) }
                 }
                 if (browse == "Search" || libraryPage) OutlinedTextField(filter, { filter = it }, modifier = Modifier.fillMaxWidth().testTag("songs-search"),
-                    singleLine = true, label = { Text("Search music") }, leadingIcon = { SonoraIcon(R.drawable.sonora_search) })
+                    singleLine = true, label = { Text(stringResource(R.string.sonora_search_music_cbf6f)) }, leadingIcon = { SonoraIcon(R.drawable.sonora_search) })
                 if (libraryPage && !wide) androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(navItems.filter { it.first in listOf("Songs","Albums","Artists","Favorites","Playlists") }) { (mode, icon) ->
                         FilterChip(selected = selectedPlaylist == null && browse == mode, onClick = { navigate(mode) },
-                            label = { Text(mode) }, leadingIcon = { SonoraIcon(icon, modifier = Modifier.size(16.dp)) })
+                            label = { Text(sonoraLabel(mode)) }, leadingIcon = { SonoraIcon(icon, modifier = Modifier.size(16.dp)) })
                     }
                 }
                 group?.let { selected ->
@@ -451,7 +452,7 @@ class MainActivity : ComponentActivity() {
                 }
                 if (browse == "Playlists" || selectedPlaylist != null) {
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        Text("Playlists", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.sonora_playlists_dcd0a), modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                         TransportButton(R.drawable.sonora_plus, "New playlist") { playlistName = ""; newPlaylist = true }
                     }
                     androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -464,31 +465,31 @@ class MainActivity : ComponentActivity() {
                     TextButton(onClick = {
                         renamingPlaylist = playlists.firstOrNull { it.id == selectedPlaylist }
                         playlistName = renamingPlaylist?.name.orEmpty()
-                    }) { Text("Rename") }
+                    }) { Text(stringResource(R.string.sonora_rename_3064d)) }
                     TextButton(onClick = {
                         removePlaylist = playlists.firstOrNull { it.id == selectedPlaylist }
-                    }) { Text("Delete playlist") }
+                    }) { Text(stringResource(R.string.sonora_delete_playlist_4d40b)) }
                 }
                 if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 LazyColumn(Modifier.weight(1f)) {
                     if (browse == "Home") item {
                         Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Your music", modifier = Modifier.testTag("home-heading"), style = MaterialTheme.typography.headlineLarge)
+                            Text(stringResource(R.string.sonora_your_music_339f5), modifier = Modifier.testTag("home-heading"), style = MaterialTheme.typography.headlineLarge)
                             Text(if (loading) "Loading library…" else if (tracks.isEmpty()) "Import music to start listening." else "One library. All your music.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(onClick = { navigate("Songs") }, modifier = Modifier.testTag("navigate-songs")) { Text("${tracks.size} songs") }
                                 OutlinedButton(onClick = { navigate("Favorites") }) { Text("${favorites.size} favorites") }
                             }
-                            TextButton(onClick = { navigate("Recents") }) { Text("Recently played") }
-                            TextButton(onClick = { navigate("Services") }) { Text("Connect a music service") }
+                            TextButton(onClick = { navigate("Recents") }) { Text(stringResource(R.string.sonora_recently_played_452ec)) }
+                            TextButton(onClick = { navigate("Services") }) { Text(stringResource(R.string.sonora_connect_a_music_service_f5946)) }
                         }
                     }
                     if (browse == "Home" && albumShelves.isNotEmpty()) {
                         item {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                                Text("Albums", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                                TextButton(onClick = { navigate("Albums") }) { Text("See all") }
+                                Text(stringResource(R.string.sonora_albums_57bca), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                                TextButton(onClick = { navigate("Albums") }) { Text(stringResource(R.string.sonora_see_all_d7a8c)) }
                             }
                             androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                                 items(albumShelves) { album ->
@@ -502,8 +503,8 @@ class MainActivity : ComponentActivity() {
                     if (browse == "Home" && recentTracks.isNotEmpty()) {
                         item {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                                Text("Recently played", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                                TextButton(onClick = { navigate("Recents") }) { Text("See all") }
+                                Text(stringResource(R.string.sonora_recently_played_452ec), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                                TextButton(onClick = { navigate("Recents") }) { Text(stringResource(R.string.sonora_see_all_d7a8c)) }
                             }
                         }
                         items(recentTracks, key = { "recent:" + it.id }) { track ->
@@ -514,7 +515,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if (browse == "Home" && playlists.isNotEmpty()) item {
-                        Text("Playlists", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 12.dp))
+                        Text(stringResource(R.string.sonora_playlists_dcd0a), style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 12.dp))
                         androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(playlists, key = { it.id }) { playlist ->
                                 FilterChip(selected = false, onClick = { navigate("Songs"); selectedPlaylist = playlist.id },
@@ -524,33 +525,33 @@ class MainActivity : ComponentActivity() {
                     }
                     if (browse == "Services") item {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("Streaming", style = MaterialTheme.typography.titleLarge)
+                            Text(stringResource(R.string.sonora_streaming_a951c), style = MaterialTheme.typography.titleLarge)
                             OutlinedButton(onClick = { showServices = true }, modifier = Modifier.fillMaxWidth()) { Text("YouTube / Spotify") }
                             OutlinedButton(onClick = { showRemote = true }, modifier = Modifier.fillMaxWidth()) { Text("Subsonic · Jellyfin · Plex") }
                         }
                     }
                     if (browse == "Recents") item {
                         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            Text("Recently played", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                            TextButton(enabled = recents.isNotEmpty(), onClick = { confirmClearHistory = true }) { Text("Clear") }
+                            Text(stringResource(R.string.sonora_recently_played_452ec), modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                            TextButton(enabled = recents.isNotEmpty(), onClick = { confirmClearHistory = true }) { Text(stringResource(R.string.sonora_clear_83b12)) }
                         }
-                        if (recents.isEmpty()) Text("No recent local playback.")
+                        if (recents.isEmpty()) Text(stringResource(R.string.sonora_no_recent_local_playback_b5a43))
                     }
                     if (browse != "Services" && browse != "Playlists" && browse != "Home") {
-                    if (!loading && tracks.isEmpty()) item { Text("Import an audio file to start listening.", modifier = Modifier.padding(vertical = 16.dp)) }
+                    if (!loading && tracks.isEmpty()) item { Text(stringResource(R.string.sonora_import_an_audio_file_to_start_listening_ddc9e), modifier = Modifier.padding(vertical = 16.dp)) }
                     if (browse == "Albums" && group != null) item {
                         Column(Modifier.padding(vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                                 LocalCover(filesDir.absolutePath, visibleTracks.firstOrNull()?.id, 112.dp)
                                 Column(Modifier.weight(1f)) {
-                                    Text("Album", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                                    Text(stringResource(R.string.sonora_album_f05e8), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
                                     Text(group?.first.orEmpty(), style = MaterialTheme.typography.headlineSmall)
                                     Text(group?.second.orEmpty(), color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     Text("${visibleTracks.size} songs", style = MaterialTheme.typography.bodySmall)
                                 }
                             }
                             Button(enabled = visibleTracks.isNotEmpty(), onClick = { visibleTracks.firstOrNull()?.let { playTrack(visibleTracks,it) } }) {
-                                SonoraIcon(R.drawable.sonora_play_filled, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Play")
+                                SonoraIcon(R.drawable.sonora_play_filled, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(stringResource(R.string.sonora_play_436e6))
                             }
                         }
                     }
@@ -584,9 +585,9 @@ class MainActivity : ComponentActivity() {
                                         DropdownMenuItem(text = { Text(if (track.id in favorites) "Remove favorite" else "Favorite") },
                                             onClick = { trackMenu = null; toggleFavorite(track) })
                                         val canEnqueue = !shuffle && current?.mediaId?.startsWith("remote:") != true && current?.mediaId != track.id
-                                        DropdownMenuItem(text = { Text("Play next") }, enabled = canEnqueue,
+                                        DropdownMenuItem(text = { Text(stringResource(R.string.sonora_play_next_994ff)) }, enabled = canEnqueue,
                                             onClick = { trackMenu = null; enqueue(track, true) })
-                                        DropdownMenuItem(text = { Text("Add to queue") }, enabled = canEnqueue,
+                                        DropdownMenuItem(text = { Text(stringResource(R.string.sonora_add_to_queue_34b25)) }, enabled = canEnqueue,
                                             onClick = { trackMenu = null; enqueue(track, false) })
                                         if (selectedPlaylist != null) {
                                             for ((label, direction) in listOf("Move up" to -1, "Move down" to 1)) {
@@ -596,17 +597,17 @@ class MainActivity : ComponentActivity() {
                                                     changePlaylists { movePlaylistTrack(filesDir.absolutePath, id, track.id, direction) }
                                                 })
                                             }
-                                            DropdownMenuItem(text = { Text("Remove from playlist") }, onClick = {
+                                            DropdownMenuItem(text = { Text(stringResource(R.string.sonora_remove_from_playlist_4f04f)) }, onClick = {
                                                 trackMenu = null
                                                 val id = selectedPlaylist ?: return@DropdownMenuItem
                                                 changePlaylists { removePlaylistTrack(filesDir.absolutePath, id, track.id) }
                                             })
                                         } else {
-                                            DropdownMenuItem(text = { Text("Add to playlist") }, onClick = {
+                                            DropdownMenuItem(text = { Text(stringResource(R.string.sonora_add_to_playlist_5d020)) }, onClick = {
                                                 trackMenu = null; playlistTrack = track
                                             })
                                         }
-                                        DropdownMenuItem(text = { Text("Delete imported copy", color = MaterialTheme.colorScheme.error) },
+                                        DropdownMenuItem(text = { Text(stringResource(R.string.sonora_delete_imported_copy_a6e1c), color = MaterialTheme.colorScheme.error) },
                                             onClick = { trackMenu = null; deletingTrack = track })
                                     }
                                 }
@@ -659,7 +660,7 @@ class MainActivity : ComponentActivity() {
                             "Library" to R.drawable.sonora_library_big, "Services" to R.drawable.sonora_radio)) {
                             NavigationBarItem(selected = if (label == "Library") libraryPage else browse == label,
                                 onClick = { navigate(if (label == "Library") "Songs" else label) },
-                                icon = { SonoraIcon(icon) }, label = { Text(label) })
+                                icon = { SonoraIcon(icon) }, label = { Text(sonoraLabel(label)) })
                         }
                     }
                 }
@@ -674,44 +675,44 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (confirmClearHistory) AlertDialog(onDismissRequest = { confirmClearHistory = false },
-            title = { Text("Clear recent playback?") }, text = { Text("Your music library is not affected.") },
-            confirmButton = { TextButton(onClick = { PlaybackPersistence.clearHistory(filesDir.absolutePath); confirmClearHistory = false }) { Text("Clear") } },
-            dismissButton = { TextButton(onClick = { confirmClearHistory = false }) { Text("Cancel") } })
+            title = { Text(stringResource(R.string.sonora_clear_recent_playback_328b0)) }, text = { Text(stringResource(R.string.sonora_your_music_library_is_not_affected_8d1d8)) },
+            confirmButton = { TextButton(onClick = { PlaybackPersistence.clearHistory(filesDir.absolutePath); confirmClearHistory = false }) { Text(stringResource(R.string.sonora_clear_83b12)) } },
+            dismissButton = { TextButton(onClick = { confirmClearHistory = false }) { Text(stringResource(R.string.sonora_cancel_19766)) } })
         if (showServices) StreamingServices(lifecycleOwner = this@MainActivity, onClose = { showServices = false }, onOpenPlayer = { player.pause() })
-        if (showSettings) AlertDialog(onDismissRequest = { showSettings = false }, title = { Text("Settings") },
+        if (showSettings) AlertDialog(onDismissRequest = { showSettings = false }, title = { Text(stringResource(R.string.sonora_settings_74a88)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Appearance", style = MaterialTheme.typography.titleMedium)
+                    Text(stringResource(R.string.sonora_appearance_3907f), style = MaterialTheme.typography.titleMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         for (mode in listOf("System","Light","Dark")) FilterChip(selected = appearance == mode,
                             onClick = { appearance = mode; getPreferences(MODE_PRIVATE).edit().putString("appearance", mode).apply() },
-                            label = { Text(mode) })
+                            label = { Text(sonoraLabel(mode)) })
                     }
                     OutlinedButton(onClick = { showPresets = true }) {
                         Text(presets.firstOrNull { "preset:" + it.id == appearance }?.name ?: "More themes")
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        Text("Adaptive artwork theme", modifier = Modifier.weight(1f))
+                        Text(stringResource(R.string.sonora_adaptive_artwork_theme_277f0), modifier = Modifier.weight(1f))
                         Switch(checked = adaptiveTheme && !appearance.startsWith("preset:"), enabled = !appearance.startsWith("preset:"), onCheckedChange = {
                             adaptiveTheme = it
                             getPreferences(MODE_PRIVATE).edit().putBoolean("adaptiveTheme", it).apply()
                         })
                     }
-                    Text("Playback", style = MaterialTheme.typography.titleMedium)
+                    Text(stringResource(R.string.sonora_playback_2db1d), style = MaterialTheme.typography.titleMedium)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        Text("ReplayGain normalization", modifier = Modifier.weight(1f))
+                        Text(stringResource(R.string.sonora_replaygain_normalization_930b8), modifier = Modifier.weight(1f))
                         Switch(checked = replayGain, onCheckedChange = {
                             replayGain = it
                             getSharedPreferences("audio", MODE_PRIVATE).edit().putBoolean("replayGain", it).apply()
                         })
                     }
-                    Text("Uses local file ReplayGain tags to reduce loud tracks; never boosts quiet tracks.", style = MaterialTheme.typography.bodySmall)
-                    Text("Sources", style = MaterialTheme.typography.titleMedium)
-                    TextButton(onClick = { showSettings = false; showRemote = true }) { Text("Music servers") }
+                    Text(stringResource(R.string.sonora_uses_local_file_replaygain_tag_786dd921), style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(R.string.sonora_sources_caf85), style = MaterialTheme.typography.titleMedium)
+                    TextButton(onClick = { showSettings = false; showRemote = true }) { Text(stringResource(R.string.sonora_music_servers_298d4)) }
                     TextButton(onClick = { showSettings = false; showServices = true }) { Text("YouTube / Spotify") }
                 }
-            }, confirmButton = { TextButton(onClick = { showSettings = false }) { Text("Done") } })
-        if (showPresets) AlertDialog(onDismissRequest = { showPresets = false }, title = { Text("Sonora themes") },
+            }, confirmButton = { TextButton(onClick = { showSettings = false }) { Text(stringResource(R.string.sonora_done_11a67)) } })
+        if (showPresets) AlertDialog(onDismissRequest = { showPresets = false }, title = { Text(stringResource(R.string.sonora_sonora_themes_98120)) },
             text = {
                 LazyColumn(Modifier.heightIn(max = 400.dp)) {
                     items(presets, key = { it.id }) { preset ->
@@ -730,7 +731,7 @@ class MainActivity : ComponentActivity() {
                             })
                     }
                 }
-            }, confirmButton = { TextButton(onClick = { showPresets = false }) { Text("Done") } })
+            }, confirmButton = { TextButton(onClick = { showPresets = false }) { Text(stringResource(R.string.sonora_done_11a67)) } })
         if (expanded && !showQueue) current?.let { item ->
             NowPlayingDialog(item, artwork, onlineDetails ?: details, position, duration, playing, shuffle, repeat, hasNext,
                 onClose = { expanded = false }, onPlayPause = { togglePlayback() },
@@ -812,34 +813,34 @@ class MainActivity : ComponentActivity() {
             })
         deletingTrack?.let { track ->
             AlertDialog(onDismissRequest = { deletingTrack = null },
-                title = { Text("Delete imported copy?") },
+                title = { Text(stringResource(R.string.sonora_delete_imported_copy_d606c)) },
                 text = { Text("Remove " + track.title + " from the library, favorites and playlists? Your original file will not be deleted. Remove it from the playback queue first.") },
-                confirmButton = { TextButton(onClick = { deletingTrack = null; deleteTrack(track) }) { Text("Delete") } },
-                dismissButton = { TextButton(onClick = { deletingTrack = null }) { Text("Cancel") } })
+                confirmButton = { TextButton(onClick = { deletingTrack = null; deleteTrack(track) }) { Text(stringResource(R.string.sonora_delete_e2d0a)) } },
+                dismissButton = { TextButton(onClick = { deletingTrack = null }) { Text(stringResource(R.string.sonora_cancel_19766)) } })
         }
         renamingPlaylist?.let { playlist ->
-            AlertDialog(onDismissRequest = { renamingPlaylist = null }, title = { Text("Rename playlist") },
-                text = { OutlinedTextField(playlistName, { playlistName = it }, singleLine = true, label = { Text("Name") }) },
+            AlertDialog(onDismissRequest = { renamingPlaylist = null }, title = { Text(stringResource(R.string.sonora_rename_playlist_b89f2)) },
+                text = { OutlinedTextField(playlistName, { playlistName = it }, singleLine = true, label = { Text(stringResource(R.string.sonora_name_dcd1d)) }) },
                 confirmButton = { TextButton(enabled = playlistName.isNotBlank() && playlistName.trim().length <= 120, onClick = {
                     val name = playlistName
                     renamingPlaylist = null
                     changePlaylists { renamePlaylist(filesDir.absolutePath, playlist.id, name) }
-                }) { Text("Save") } },
-                dismissButton = { TextButton(onClick = { renamingPlaylist = null }) { Text("Cancel") } })
+                }) { Text(stringResource(R.string.sonora_save_1509f)) } },
+                dismissButton = { TextButton(onClick = { renamingPlaylist = null }) { Text(stringResource(R.string.sonora_cancel_19766)) } })
         }
         if (newPlaylist) AlertDialog(
             onDismissRequest = { newPlaylist = false },
-            title = { Text("New playlist") },
-            text = { OutlinedTextField(playlistName, { playlistName = it }, singleLine = true, label = { Text("Name") }) },
+            title = { Text(stringResource(R.string.sonora_new_playlist_b5db7)) },
+            text = { OutlinedTextField(playlistName, { playlistName = it }, singleLine = true, label = { Text(stringResource(R.string.sonora_name_dcd1d)) }) },
             confirmButton = { TextButton(enabled = playlistName.isNotBlank() && playlistName.trim().length <= 120, onClick = {
                 val name = playlistName
                 newPlaylist = false
                 changePlaylists { createPlaylist(filesDir.absolutePath, name) }
-            }) { Text("Create") } },
-            dismissButton = { TextButton(onClick = { newPlaylist = false }) { Text("Cancel") } }
+            }) { Text(stringResource(R.string.sonora_create_47594)) } },
+            dismissButton = { TextButton(onClick = { newPlaylist = false }) { Text(stringResource(R.string.sonora_cancel_19766)) } }
         )
         playlistTrack?.let { track ->
-            AlertDialog(onDismissRequest = { playlistTrack = null }, title = { Text("Add to playlist") },
+            AlertDialog(onDismissRequest = { playlistTrack = null }, title = { Text(stringResource(R.string.sonora_add_to_playlist_5d020)) },
                 text = {
                     LazyColumn {
                         items(playlists, key = { it.id }) { playlist ->
@@ -848,19 +849,19 @@ class MainActivity : ComponentActivity() {
                                 changePlaylists { addPlaylistTrack(filesDir.absolutePath, playlist.id, track.id) }
                             }) { Text(playlist.name) }
                         }
-                        if (playlists.isEmpty()) item { Text("Create a playlist first.") }
+                        if (playlists.isEmpty()) item { Text(stringResource(R.string.sonora_create_a_playlist_first_3f544)) }
                     }
-                }, confirmButton = { TextButton(onClick = { playlistTrack = null }) { Text("Close") } })
+                }, confirmButton = { TextButton(onClick = { playlistTrack = null }) { Text(stringResource(R.string.sonora_close_7d9eb)) } })
         }
         removePlaylist?.let { playlist ->
-            AlertDialog(onDismissRequest = { removePlaylist = null }, title = { Text("Delete playlist?") },
-                text = { Text("Songs will remain in your library.") },
+            AlertDialog(onDismissRequest = { removePlaylist = null }, title = { Text(stringResource(R.string.sonora_delete_playlist_f255f)) },
+                text = { Text(stringResource(R.string.sonora_songs_will_remain_in_your_library_da626)) },
                 confirmButton = { TextButton(onClick = {
                     selectedPlaylist = null
                     removePlaylist = null
                     changePlaylists { deletePlaylist(filesDir.absolutePath, playlist.id) }
-                }) { Text("Delete") } },
-                dismissButton = { TextButton(onClick = { removePlaylist = null }) { Text("Cancel") } })
+                }) { Text(stringResource(R.string.sonora_delete_e2d0a)) } },
+                dismissButton = { TextButton(onClick = { removePlaylist = null }) { Text(stringResource(R.string.sonora_cancel_19766)) } })
         }
     }
 

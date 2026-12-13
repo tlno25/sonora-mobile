@@ -5,6 +5,7 @@ import android.net.Uri
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.webkit.WebResourceRequest
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -52,7 +53,7 @@ internal fun StreamingServices(lifecycleOwner: LifecycleOwner, onClose: () -> Un
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Streaming services", style = MaterialTheme.typography.headlineSmall)
+                    Text(stringResource(R.string.sonora_streaming_services_df1b4), style = MaterialTheme.typography.headlineSmall)
                     TextButton(onClick = { if (selected != null) selected = null else onClose() }) {
                         Text(if (selected != null) "Back" else "Done")
                     }
@@ -70,24 +71,24 @@ internal fun StreamingServices(lifecycleOwner: LifecycleOwner, onClose: () -> Un
                             TextButton(onClick = { preview = !preview }) { Text(if (preview) "Close preview" else "Open Spotify embed") }
                             if (!preview) SpotifyRemoteControls(link, lifecycleOwner, onOpenPlayer)
                         }
-                        Button(onClick = { external(link.canonicalUrl) }) { Text("Open in official app or browser") }
-                        Text("Playback uses the provider's official player. Availability, previews and account restrictions are controlled by that service.", style = MaterialTheme.typography.bodySmall)
+                        Button(onClick = { external(link.canonicalUrl) }) { Text(stringResource(R.string.sonora_open_in_official_app_or_browser_6bb97)) }
+                        Text(stringResource(R.string.sonora_playback_uses_the_provider_s_o_9be589e2), style = MaterialTheme.typography.bodySmall)
                     }
                 } else {
                     Text("YouTube / YouTube Music · Spotify", style = MaterialTheme.typography.titleMedium)
-                    OutlinedTextField(input, { input = it }, label = { Text("Paste a YouTube or Spotify link") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(input, { input = it }, label = { Text(stringResource(R.string.sonora_paste_a_youtube_or_spotify_link_b596d)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Button(enabled = input.isNotBlank(), onClick = {
                         try { selected = parseServiceLink(input); error = null; onOpenPlayer() }
                         catch (_: Exception) { error = "Enter a valid YouTube or Spotify link." }
-                    }) { Text("Open player") }
+                    }) { Text(stringResource(R.string.sonora_open_player_9dace)) }
                     HorizontalDivider()
-                    Text("YouTube search", style = MaterialTheme.typography.titleMedium)
-                    OutlinedTextField(key, { key = it }, label = { Text("Your YouTube Data API key (optional)") },
+                    Text(stringResource(R.string.sonora_youtube_search_b96bf), style = MaterialTheme.typography.titleMedium)
+                    OutlinedTextField(key, { key = it }, label = { Text(stringResource(R.string.sonora_your_youtube_data_api_key_optional_89315)) },
                         singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(query, { query = it }, label = { Text("Search music") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(query, { query = it }, label = { Text(stringResource(R.string.sonora_search_music_cbf6f)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = !searchPlaylists, enabled = !busy, onClick = { searchPlaylists = false }, label = { Text("Videos") })
-                        FilterChip(selected = searchPlaylists, enabled = !busy, onClick = { searchPlaylists = true }, label = { Text("Playlists") })
+                        FilterChip(selected = !searchPlaylists, enabled = !busy, onClick = { searchPlaylists = false }, label = { Text(stringResource(R.string.sonora_videos_c9a96)) })
+                        FilterChip(selected = searchPlaylists, enabled = !busy, onClick = { searchPlaylists = true }, label = { Text(stringResource(R.string.sonora_playlists_dcd0a)) })
                     }
                     Row {
                         Button(enabled = !busy && key.isNotBlank() && query.isNotBlank(), onClick = {
@@ -99,16 +100,16 @@ internal fun StreamingServices(lifecycleOwner: LifecycleOwner, onClose: () -> Un
                                 catch (_: Exception) { error = "Search failed. Check API key and quota." }
                                 finally { busy = false }
                             }
-                        }) { Text("Search YouTube") }
+                        }) { Text(stringResource(R.string.sonora_search_youtube_24c0f)) }
                         TextButton(enabled = query.isNotBlank(), onClick = {
                             onOpenPlayer()
                             external("https://open.spotify.com/search/" + Uri.encode(query))
-                        }) { Text("Search Spotify") }
+                        }) { Text(stringResource(R.string.sonora_search_spotify_98412)) }
                     }
                     TextButton(enabled = query.isNotBlank(), onClick = {
                         onOpenPlayer()
                         external("https://music.youtube.com/search?q=" + Uri.encode(query))
-                    }) { Text("Search YouTube Music in browser") }
+                    }) { Text(stringResource(R.string.sonora_search_youtube_music_in_browser_f131f)) }
                     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                     LazyColumn(Modifier.weight(1f)) {
                         items(results, key = { it.id }) { result ->

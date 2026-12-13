@@ -118,4 +118,11 @@ final class CoreTests: XCTestCase {
         XCTAssertFalse(youtube.embedUrl.contains("si="))
         XCTAssertThrowsError(try parseServiceLink(input: "https://youtube.com.invalid/watch?v=dQw4w9WgXcQ"))
     }
+
+    func testJapaneseStringsAreBundled() throws {
+        let path = try XCTUnwrap(Bundle.main.path(forResource: "ja", ofType: "lproj"))
+        let japanese = try XCTUnwrap(Bundle(path: path))
+        XCTAssertEqual(japanese.localizedString(forKey: "Settings", value: nil, table: nil), "設定")
+        XCTAssertEqual(japanese.localizedString(forKey: "Library", value: nil, table: nil), "ライブラリ")
+    }
 }

@@ -891,7 +891,7 @@ struct LibraryView: View {
     private var pageTitle: String {
         if let group = selectedGroup { return group.name }
         if let id = selectedPlaylist, let playlist = library.playlists.first(where: { $0.id == id }) { return playlist.name }
-        return browse
+        return NSLocalizedString(browse, comment: "Library page")
     }
     private func navigate(_ page: String) {
         selectedPlaylist = nil
@@ -918,7 +918,7 @@ struct LibraryView: View {
                     Button { playlistName = ""; newPlaylist = true } label: { SonoraIcon(name: "plus", size: 16) }.accessibilityLabel("New playlist")
                 }.padding(.horizontal,12).padding(.top,16)
                 ForEach(library.playlists, id: \.id) { playlist in
-                    SonoraNavButton(title: playlist.name, icon: "list-music", selected: selectedPlaylist == playlist.id) {
+                    SonoraNavButton(title: playlist.name, icon: "list-music", selected: selectedPlaylist == playlist.id, localize: false) {
                         navigate("Songs"); selectedPlaylist = playlist.id
                     }
                 }
@@ -933,7 +933,7 @@ struct LibraryView: View {
                 if isLibraryPage && sizeClass != .regular {
                 Section {
                     Picker("Library", selection: Binding(get: { browse }, set: { browse = $0; selectedPlaylist = nil; selectedGroup = nil })) {
-                        ForEach(["Songs", "Albums", "Artists", "Favorites", "Playlists"], id: \.self) { Text($0).tag($0) }
+                        ForEach(["Songs", "Albums", "Artists", "Favorites", "Playlists"], id: \.self) { Text(LocalizedStringKey($0)).tag($0) }
                     }.pickerStyle(.segmented)
                     if let selectedGroup {
                         Button { self.selectedGroup = nil } label: {
@@ -1200,7 +1200,7 @@ struct LibraryView: View {
                     List {
                         Section("Appearance") {
                             Picker("Theme", selection: $appearance) {
-                                ForEach(["System","Light","Dark"], id: \.self) { Text($0).tag($0) }
+                                ForEach(["System","Light","Dark"], id: \.self) { Text(LocalizedStringKey($0)).tag($0) }
                                 ForEach(SonoraPresets.all, id: \.id) { item in Text(item.name).tag("preset:" + item.id) }
                             }
                             Toggle("Adaptive artwork theme", isOn: $adaptiveTheme).disabled(preset != nil)

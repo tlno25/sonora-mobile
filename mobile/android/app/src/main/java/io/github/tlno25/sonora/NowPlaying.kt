@@ -2,6 +2,7 @@ package io.github.tlno25.sonora
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -63,7 +64,7 @@ internal fun NowPlayingDialog(item: MediaItem, artwork: Bitmap?, details: TrackD
             Column(Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onClose, modifier = Modifier.testTag("close-player")) { SonoraIcon(R.drawable.sonora_chevron_left, "Close") }
-                    Text("Now playing", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).testTag("expanded-player"))
+                    Text(stringResource(R.string.sonora_now_playing_0906b), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).testTag("expanded-player"))
                     TransportButton(R.drawable.sonora_list_music, "Queue", onClick = onShowQueue)
                 }
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally,
@@ -89,7 +90,7 @@ internal fun NowPlayingDialog(item: MediaItem, artwork: Bitmap?, details: TrackD
                 if (showLyrics) {
                     if (onlineBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
                     onlineStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                    TextButton(enabled = !onlineBusy, onClick = { confirmLookup = true }) { Text("Find lyrics online") }
+                    TextButton(enabled = !onlineBusy, onClick = { confirmLookup = true }) { Text(stringResource(R.string.sonora_find_lyrics_online_ca3fe)) }
                 }
                 Text(item.mediaMetadata.title?.toString() ?: "Audio", style = MaterialTheme.typography.titleLarge)
                 Text(item.mediaMetadata.artist?.toString().orEmpty(), style = MaterialTheme.typography.bodyMedium)
@@ -110,14 +111,14 @@ internal fun NowPlayingDialog(item: MediaItem, artwork: Bitmap?, details: TrackD
                     TransportButton(R.drawable.sonora_skip_forward, "Next", hasNext, onNext)
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    FilterChip(selected = shuffle, onClick = onShuffle, label = { Text("Shuffle") })
+                    FilterChip(selected = shuffle, onClick = onShuffle, label = { Text(stringResource(R.string.sonora_shuffle_317cb)) })
                     FilterChip(selected = repeat != Player.REPEAT_MODE_OFF, onClick = onRepeat, label = {
                         Text(when (repeat) { Player.REPEAT_MODE_ONE -> "Repeat one"; Player.REPEAT_MODE_ALL -> "Repeat all"; else -> "Repeat off" })
                     })
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(onClick = { showLyrics = !showLyrics }) { Text(if (showLyrics) "Artwork" else "Lyrics") }
-                    if (showLyrics && !item.mediaId.startsWith("remote:")) TextButton(onClick = onImportLyrics) { Text("Import lyrics") }
+                    if (showLyrics && !item.mediaId.startsWith("remote:")) TextButton(onClick = onImportLyrics) { Text(stringResource(R.string.sonora_import_lyrics_70f35)) }
                 }
                 }
             }
@@ -125,10 +126,10 @@ internal fun NowPlayingDialog(item: MediaItem, artwork: Bitmap?, details: TrackD
     }
     if (confirmLookup) AlertDialog(
         onDismissRequest = { confirmLookup = false },
-        title = { Text("Find lyrics with LRCLIB?") },
-        text = { Text("The song title, artist, album and duration will be sent to LRCLIB. No account credentials or audio are sent.") },
-        confirmButton = { TextButton(onClick = { confirmLookup = false; onLookupLyrics() }) { Text("Search") } },
-        dismissButton = { TextButton(onClick = { confirmLookup = false }) { Text("Cancel") } }
+        title = { Text(stringResource(R.string.sonora_find_lyrics_with_lrclib_93144)) },
+        text = { Text(stringResource(R.string.sonora_the_song_title_artist_album_an_388b7e50)) },
+        confirmButton = { TextButton(onClick = { confirmLookup = false; onLookupLyrics() }) { Text(stringResource(R.string.sonora_search_49c26)) } },
+        dismissButton = { TextButton(onClick = { confirmLookup = false }) { Text(stringResource(R.string.sonora_cancel_19766)) } }
     )
 }
 

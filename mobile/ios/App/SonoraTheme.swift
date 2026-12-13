@@ -95,6 +95,7 @@ struct SonoraNavButton: View {
     var icon: String
     var selected: Bool
     var compact = false
+    var localize = true
     var action: () -> Void
     @Environment(\.colorScheme) private var scheme
     @Environment(\.sonoraArtworkColors) private var colors
@@ -106,12 +107,12 @@ struct SonoraNavButton: View {
                 if compact {
                     VStack(spacing: 4) {
                         SonoraIcon(name: icon)
-                        Text(title).font(.caption2).lineLimit(1)
+                        Text(localize ? NSLocalizedString(title, comment: "Navigation") : title).font(.caption2).lineLimit(1)
                     }.frame(maxWidth: .infinity)
                 } else {
                     HStack(spacing: 12) {
                         SonoraIcon(name: icon)
-                        Text(title).font(.subheadline).lineLimit(1)
+                        Text(localize ? NSLocalizedString(title, comment: "Navigation") : title).font(.subheadline).lineLimit(1)
                         Spacer(minLength: 0)
                     }
                 }
@@ -122,7 +123,7 @@ struct SonoraNavButton: View {
             .background(selected ? palette.selected : .clear, in: RoundedRectangle(cornerRadius: compact ? 14 : 6))
             .contentShape(Rectangle())
         }.buttonStyle(.plain)
-            .accessibilityLabel(title)
+            .accessibilityLabel(localize ? NSLocalizedString(title, comment: "Navigation") : title)
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

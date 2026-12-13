@@ -3,6 +3,7 @@ package io.github.tlno25.sonora
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -140,7 +141,7 @@ internal fun SpotifyRemoteControls(link: ServiceLink, lifecycleOwner: LifecycleO
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         HorizontalDivider()
         Text("Spotify App Remote", fontWeight = FontWeight.SemiBold)
-        Text("Play with the installed Spotify app. A registered Client ID is required. The Spotify app handles audio, subscriptions and restrictions.",
+        Text(stringResource(R.string.sonora_play_with_the_installed_spotif_c578b1b1),
             style = MaterialTheme.typography.bodySmall)
         if (!remote.connected) {
             OutlinedTextField(client, { client = it.trim() }, label = { Text("Spotify Client ID") }, singleLine = true,
@@ -150,7 +151,7 @@ internal fun SpotifyRemoteControls(link: ServiceLink, lifecycleOwner: LifecycleO
                 prefs.edit().putString("clientId", client).apply()
                 remote.connect(client, link, onPlayback)
             }) { Text(if (remote.busy) "Connecting…" else "Connect and play on Spotify") }
-            if (remote.busy) TextButton(onClick = { remote.disconnect() }) { Text("Cancel") }
+            if (remote.busy) TextButton(onClick = { remote.disconnect() }) { Text(stringResource(R.string.sonora_cancel_19766)) }
         } else {
             remote.state?.let { state ->
                 Text(state.track?.name.orEmpty(), style = MaterialTheme.typography.titleMedium)
@@ -166,7 +167,7 @@ internal fun SpotifyRemoteControls(link: ServiceLink, lifecycleOwner: LifecycleO
                     TransportButton(R.drawable.sonora_skip_forward, "Next", state.playbackRestrictions?.canSkipNext == true) { remote.next() }
                 }
             }
-            TextButton(onClick = { remote.disconnect() }) { Text("Disconnect controller") }
+            TextButton(onClick = { remote.disconnect() }) { Text(stringResource(R.string.sonora_disconnect_controller_72582)) }
         }
         remote.message?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
     }

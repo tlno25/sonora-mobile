@@ -10,6 +10,25 @@ concurrency:
   group: mobile-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  security:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Audit locked Rust dependencies with OSV
+        run: |
+          scanner="$RUNNER_TEMP/osv-scanner"
+          curl --fail --location --retry 3 --output "$scanner" https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64
+          echo "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8  $scanner" | sha256sum --check
+          chmod +x "$scanner"
+          mkdir -p "$RUNNER_TEMP/sonora-audit"
+          "$scanner" scan source --lockfile=mobile/core/Cargo.lock --format=json > "$RUNNER_TEMP/sonora-audit/osv.json"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: mobile-rust-security-audit
+          path: ${{ runner.temp }}/sonora-audit
+          if-no-files-found: warn
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -49,11 +68,22 @@ jobs:
           mkdir -p dist
           cp mobile/android/app/build/outputs/apk/debug/app-debug.apk dist/sonora-mobile-arm64.apk
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify dist/sonora-mobile-arm64.apk
+          python3 mobile/scripts/verify-artifact.py apk dist/sonora-mobile-arm64.apk
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: android-apk
-          path: dist/sonora-mobile-arm64.apk
+          path: |
+            dist/sonora-mobile-arm64.apk
+            dist/sonora-mobile-arm64.apk.sha256
           if-no-files-found: error
+      - name: Record resolved Android runtime dependencies
+        run: |
+          mkdir -p "$RUNNER_TEMP/sonora-android-dependencies"
+          gradle -p mobile/android :app:dependencies --configuration debugRuntimeClasspath > "$RUNNER_TEMP/sonora-android-dependencies/runtime.txt"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: android-runtime-dependencies
+          path: ${{ runner.temp }}/sonora-android-dependencies
       - name: Android lint
         run: |
           for attempt in 1 2 3; do
@@ -130,11 +160,25 @@ jobs:
           ditto "$app" dist/Payload/SonoraMobile.app
           ditto -c -k --keepParent dist/Payload dist/sonora-mobile-arm64.ipa
           unzip -tq dist/sonora-mobile-arm64.ipa
+          test "$(lipo -archs "$app/SonoraMobile")" = arm64
+          xcrun vtool -show-build "$app/SonoraMobile" | grep -E 'platform[[:space:]]+IOS$'
+          python3 mobile/scripts/verify-artifact.py ipa dist/sonora-mobile-arm64.ipa
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: ios-ipa
-          path: dist/sonora-mobile-arm64.ipa
+          path: |
+            dist/sonora-mobile-arm64.ipa
+            dist/sonora-mobile-arm64.ipa.sha256
           if-no-files-found: error
+      - name: Record resolved Swift packages
+        run: |
+          mkdir -p "$RUNNER_TEMP/sonora-ios-dependencies"
+          find mobile/ios/SonoraMobile.xcodeproj -name Package.resolved -exec cp {} "$RUNNER_TEMP/sonora-ios-dependencies/Package.resolved" \;
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ios-runtime-dependencies
+          path: ${{ runner.temp }}/sonora-ios-dependencies
+          if-no-files-found: warn
       - name: Test shared core and playback on iOS simulator
         run: |
           device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k,v in sorted(d.items(),reverse=True) if "iOS" in k for x in v if x["name"].startswith("iPhone")))')
