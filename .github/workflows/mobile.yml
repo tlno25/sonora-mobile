@@ -104,6 +104,8 @@ jobs:
           if-no-files-found: error
       - name: Build emulator-only test packages
         run: |
+          command -v ffmpeg >/dev/null || { sudo apt-get update && sudo apt-get install -y ffmpeg; }
+          bash mobile/scripts/generate-codec-fixtures.sh android/app/src/androidTest/assets
           rustup target add x86_64-linux-android
           bash mobile/scripts/build-core.sh android-emulator
           gradle -p mobile/android -PsonoraEmulator=true assembleDebug assembleDebugAndroidTest --stacktrace
@@ -148,6 +150,10 @@ jobs:
           workspaces: mobile/core
           key: ios
       - run: bash mobile/scripts/build-core.sh ios
+      - name: Generate native decoder fixtures
+        run: |
+          command -v ffmpeg >/dev/null || brew install ffmpeg
+          bash mobile/scripts/generate-codec-fixtures.sh ios/Tests/Fixtures
       - run: cd mobile/ios && xcodegen generate
       - name: Build unsigned device app
         run: xcodebuild -project mobile/ios/SonoraMobile.xcodeproj -scheme SonoraMobile -configuration Release -destination 'generic/platform=iOS' -derivedDataPath mobile/ios/DerivedData/device CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build

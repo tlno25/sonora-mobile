@@ -13,6 +13,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import androidx.media3.common.Player
+import androidx.media3.common.MediaItem
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import io.github.tlno25.sonora.core.PlaybackSnapshot
@@ -168,6 +169,28 @@ class PlaybackSmokeInstrumentation {
                 controller.clearMediaItems()
             }
             until("clear saved queue") { loadPlaybackSnapshot(directory) == null }
+            // Exercise the app-owned MediaSession path with common compressed formats,
+            // not merely the Rust metadata reader. The test APK carries generated tones.
+            for (extension in listOf("mp3", "m4a", "flac", "opus")) {
+                val file = File(context.cacheDir, "codec.$extension")
+                instrumentation.context.assets.open("tone.$extension").use { input ->
+                    file.outputStream().use { output -> input.copyTo(output) }
+                }
+                try {
+                    val track = importLocalTrack(directory, file.absolutePath, "Codec.$extension")
+                    check(track.durationMs in 3800uL..4300uL) { "$extension metadata duration" }
+                    main {
+                        controller.setMediaItem(MediaItem.Builder().setMediaId(track.id).build())
+                        controller.prepare()
+                        controller.play()
+                    }
+                    until("$extension decoder") {
+                        main { controller.currentMediaItem?.mediaId == track.id &&
+                            controller.playbackState == Player.STATE_READY && controller.isPlaying && controller.currentPosition >= 200 }
+                    }
+                    main { controller.stop(); controller.clearMediaItems() }
+                } finally { file.delete() }
+            }
         } catch (error: Throwable) {
             runCatching { compose.onRoot(useUnmergedTree = true).printToLog("SonoraSmoke") }
             runCatching { capture("failure") }

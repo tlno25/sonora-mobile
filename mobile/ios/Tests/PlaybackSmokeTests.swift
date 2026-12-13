@@ -117,4 +117,35 @@ final class PlaybackSmokeTests: XCTestCase {
             catch { return false }
         }
     }
+    @MainActor
+    func testCommonCompressedAudioDecoders() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bundle = Bundle(for: PlaybackSmokeTests.self)
+        var tracks: [LocalTrack] = []
+        for ext in ["mp3", "m4a", "flac"] {
+            let source = try XCTUnwrap(bundle.url(forResource: "tone", withExtension: ext))
+            let track = try importLocalTrack(directory: directory.path, source: source.path, name: "Codec.\(ext)")
+            XCTAssertTrue((3800...4300).contains(track.durationMs), "\(ext) metadata duration")
+            tracks.append(track)
+        }
+        let library = Library()
+        defer { library.stopAndClearQueue() }
+        await library.load(directoryOverride: directory)
+        for track in tracks {
+            library.play(track, in: [track])
+            try await waitFor(track.title + " decoder", timeout: 30) {
+                library.update(seeking: false)
+                return library.current?.id == track.id && library.nativePlaybackPosition >= 0.2
+            }
+            XCTAssertNil(library.failure)
+            library.stopAndClearQueue()
+        }
+        try await waitFor("clear codec snapshot") {
+            do { return try loadPlaybackSnapshot(directory: directory.path) == nil }
+            catch { return false }
+        }
+    }
+
 }

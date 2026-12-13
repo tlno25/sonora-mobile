@@ -30,3 +30,7 @@ __pycache__/
 /mobile/android/app/src/main/res/font/sonora_inter_*.ttf
 
 /mobile/android/app/libs/spotify-*.aar
+
+# Generated native decoder test fixtures (CI only)
+/mobile/android/app/src/androidTest/assets/
+/mobile/ios/Tests/Fixtures/
