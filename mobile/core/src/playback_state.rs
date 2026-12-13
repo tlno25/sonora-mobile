@@ -75,7 +75,7 @@ pub fn save_playback_snapshot(directory: String, snapshot: Option<PlaybackSnapsh
     if snapshot.as_ref().is_some_and(|state| !state.valid()) {
         return Err(error("Invalid local playback snapshot."));
     }
-    let db = storage::Database::at(PathBuf::from(directory).join("state.sqlite"));
+    let db = crate::state_db::at(PathBuf::from(directory).join("state.sqlite"));
     let conn = db.open().map_err(error)?;
     if let Some(state) = snapshot {
         conn.execute("INSERT INTO app_state (key, value) VALUES (?1, ?2)
@@ -89,7 +89,7 @@ pub fn save_playback_snapshot(directory: String, snapshot: Option<PlaybackSnapsh
 #[uniffi::export]
 pub fn load_playback_snapshot(directory: String) -> Result<Option<PlaybackSnapshot>, CoreError> {
     let root = Path::new(&directory).join("Music");
-    let db = storage::Database::at(PathBuf::from(&directory).join("state.sqlite"));
+    let db = crate::state_db::at(PathBuf::from(&directory).join("state.sqlite"));
     let conn = db.open().map_err(error)?;
     let mut statement = conn.prepare("SELECT value FROM app_state WHERE key=?1").map_err(error)?;
     let mut rows = statement.query([KEY]).map_err(error)?;

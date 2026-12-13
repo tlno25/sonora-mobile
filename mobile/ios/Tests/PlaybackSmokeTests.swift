@@ -58,16 +58,20 @@ final class PlaybackSmokeTests: XCTestCase {
             selectedId: second.id, positionMs: 2000, shuffle: true, repeatMode: 1))
 
         let library = Library()
+        defer { library.stopAndClearQueue() }
         await library.load(directoryOverride: directory)
         XCTAssertEqual(library.current?.id, second.id)
         XCTAssertFalse(library.playing)
         XCTAssertTrue(library.shuffling)
         XCTAssertEqual(library.repeatMode, .all)
         XCTAssertEqual(library.queue.map(\.id), [second.id, first.id])
+        try await waitFor("native restored seek") {
+            !library.isSeekPending && abs(library.nativePlaybackPosition - 2) < 0.1
+        }
         library.setPlaying(true)
-        try await waitFor("native AVPlayer clock advances") {
+        try await waitFor("native AVPlayer clock advances", timeout: 30) {
             library.update(seeking: false)
-            return library.position > 2.5
+            return library.nativePlaybackPosition > 2.5
         }
         XCTAssertNil(library.failure)
         library.setPlaying(false)
@@ -76,11 +80,29 @@ final class PlaybackSmokeTests: XCTestCase {
         library.seek()
         try await waitFor("native seek") {
             library.update(seeking: false)
-            return abs(library.position - 6) < 0.4
+            return !library.isSeekPending && abs(library.nativePlaybackPosition - 6) < 0.1
         }
+        // Let an already-scheduled periodic checkpoint run too; it must not
+        // regress the persisted position to the previous seek.
         try await waitFor("seek checkpoint") {
             guard let saved = try? loadPlaybackSnapshot(directory: directory.path) else { return false }
-            return saved.selectedId == second.id && (5500...6500).contains(saved.positionMs)
+            return saved.selectedId == second.id && (5900...6100).contains(saved.positionMs)
+        }
+        try await Task.sleep(nanoseconds: 350_000_000)
+        let checkpoint = try XCTUnwrap(loadPlaybackSnapshot(directory: directory.path))
+        XCTAssertEqual(checkpoint.selectedId, second.id)
+        XCTAssertTrue((5900...6100).contains(checkpoint.positionMs), "Persisted position: \(checkpoint.positionMs)")
+        // Rapid scrub requests must settle at the newest target.
+        library.position = 3
+        library.seek()
+        library.position = 8
+        library.seek()
+        try await waitFor("latest seek wins") {
+            !library.isSeekPending && abs(library.nativePlaybackPosition - 8) < 0.1
+        }
+        try await waitFor("latest checkpoint wins") {
+            guard let saved = try? loadPlaybackSnapshot(directory: directory.path) else { return false }
+            return saved.selectedId == second.id && (7900...8100).contains(saved.positionMs)
         }
         library.next()
         try await waitFor("next track") {

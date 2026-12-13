@@ -9,7 +9,7 @@ fn local_id(id: &str) -> bool {
 
 #[uniffi::export]
 pub fn list_favorite_ids(directory: String) -> Result<Vec<String>, CoreError> {
-    let db = storage::Database::at(PathBuf::from(directory).join("state.sqlite"));
+    let db = crate::state_db::at(PathBuf::from(directory).join("state.sqlite"));
     let conn = db.open().map_err(error)?;
     let mut stmt = conn.prepare("SELECT track_id FROM favorites ORDER BY added_at DESC, track_id").map_err(error)?;
     let ids = stmt.query_map([], |row| row.get::<_, String>(0)).map_err(error)?
@@ -23,7 +23,7 @@ pub fn set_favorite(directory: String, track_id: String, favorite: bool) -> Resu
     if !local_id(&track_id) || (favorite && !root.join("Music").join(&track_id).is_dir()) {
         return Err(error("Track is not in the local library."));
     }
-    let db = storage::Database::at(root.join("state.sqlite"));
+    let db = crate::state_db::at(root.join("state.sqlite"));
     let conn = db.open().map_err(error)?;
     if favorite {
         let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;

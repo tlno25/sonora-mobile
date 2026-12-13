@@ -1,3 +1,4 @@
+mod state_db;
 mod adaptive_theme;
 mod recents;
 mod service_links;
@@ -35,7 +36,7 @@ pub fn mobile_core_version() -> String { env!("CARGO_PKG_VERSION").to_owned() }
 /// Opens the official Sonora state schema in the host app's private directory.
 #[uniffi::export]
 pub fn initialize_library(directory: String) -> Result<u64, CoreError> {
-    let db = storage::Database::at(PathBuf::from(directory).join("state.sqlite"));
+    let db = crate::state_db::at(PathBuf::from(directory).join("state.sqlite"));
     let fail = |detail: String| CoreError::Storage { detail };
     let connection = db.open().map_err(|error| fail(error.to_string()))?;
     let tables: i64 = connection.query_row(

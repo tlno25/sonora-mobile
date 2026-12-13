@@ -175,7 +175,7 @@ pub fn delete_local_track(directory: String, track_id: String) -> Result<(), Cor
     let pending = root.join("Music").join(format!(".delete-{track_id}-{:016x}", fastrand::u64(..)));
     fs::rename(&track, &pending).map_err(storage_error)?;
     let result = (|| {
-        let db = storage::Database::at(root.join("state.sqlite"));
+        let db = crate::state_db::at(root.join("state.sqlite"));
         let mut conn = db.open().map_err(storage_error)?;
         let tx = conn.transaction().map_err(storage_error)?;
         tx.execute("DELETE FROM playlist_tracks WHERE track_id=?1", [&track_id]).map_err(storage_error)?;

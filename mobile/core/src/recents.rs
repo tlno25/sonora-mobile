@@ -12,7 +12,7 @@ fn read_ids(raw: &str, directory: &Path) -> Vec<String> {
 #[uniffi::export]
 pub fn list_recent_ids(directory: String) -> Result<Vec<String>, CoreError> {
     let root = PathBuf::from(directory);
-    let db = storage::Database::at(root.join("state.sqlite"));
+    let db = crate::state_db::at(root.join("state.sqlite"));
     let conn = db.open().map_err(error)?;
     let mut stmt = conn.prepare("SELECT value FROM app_state WHERE key=?1").map_err(error)?;
     let mut rows = stmt.query([KEY]).map_err(error)?;
@@ -23,7 +23,7 @@ pub fn list_recent_ids(directory: String) -> Result<Vec<String>, CoreError> {
 pub fn record_recent(directory: String, track_id: String) -> Result<Vec<String>, CoreError> {
     let root = PathBuf::from(directory);
     if !valid(&track_id) || !root.join("Music").join(&track_id).is_dir() { return Err(error("Track is not in the local library.")); }
-    let db = storage::Database::at(root.join("state.sqlite"));
+    let db = crate::state_db::at(root.join("state.sqlite"));
     let mut conn = db.open().map_err(error)?;
     let tx = conn.transaction().map_err(error)?;
     let raw: String = {
@@ -42,7 +42,7 @@ pub fn record_recent(directory: String, track_id: String) -> Result<Vec<String>,
 }
 #[uniffi::export]
 pub fn clear_recents(directory: String) -> Result<(), CoreError> {
-    let db = storage::Database::at(PathBuf::from(directory).join("state.sqlite"));
+    let db = crate::state_db::at(PathBuf::from(directory).join("state.sqlite"));
     db.open().map_err(error)?.execute("DELETE FROM app_state WHERE key=?1",[KEY]).map_err(error)?;
     Ok(())
 }

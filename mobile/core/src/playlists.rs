@@ -16,7 +16,7 @@ fn error(err: impl std::fmt::Display) -> CoreError {
 
 #[uniffi::export]
 pub fn list_playlists(directory: String) -> Result<Vec<LocalPlaylist>, CoreError> {
-    let db = storage::Database::at(PathBuf::from(directory).join("state.sqlite"));
+    let db = crate::state_db::at(PathBuf::from(directory).join("state.sqlite"));
     let conn = db.open().map_err(error)?;
     let mut playlists = conn.prepare("SELECT id, name FROM playlists ORDER BY modified_at DESC, id").map_err(error)?;
     let mut tracks = conn.prepare("SELECT track_id FROM playlist_tracks WHERE playlist_id = ?1 ORDER BY position, track_id").map_err(error)?;
@@ -39,7 +39,7 @@ pub fn create_playlist(directory: String, name: String) -> Result<LocalPlaylist,
     }
     let id = format!("mobile-{:016x}{:016x}", fastrand::u64(..), fastrand::u64(..));
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
-    let db = storage::Database::at(PathBuf::from(directory).join("state.sqlite"));
+    let db = crate::state_db::at(PathBuf::from(directory).join("state.sqlite"));
     let conn = db.open().map_err(error)?;
     conn.execute("INSERT INTO playlists (id, name, modified_at) VALUES (?1, ?2, ?3)", (&id, &name, now)).map_err(error)?;
     Ok(LocalPlaylist { id, name, track_ids: Vec::new() })
@@ -52,7 +52,7 @@ pub fn rename_playlist(directory: String, playlist_id: String, name: String) -> 
         return Err(error("Enter a playlist name of 1–120 characters."));
     }
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
-    let db = storage::Database::at(PathBuf::from(directory).join("state.sqlite"));
+    let db = crate::state_db::at(PathBuf::from(directory).join("state.sqlite"));
     let conn = db.open().map_err(error)?;
     let changed = conn.execute("UPDATE playlists SET name=?1, modified_at=?2 WHERE id=?3", (name, now, &playlist_id)).map_err(error)?;
     if changed == 0 { return Err(error("Playlist does not exist.")); }
@@ -62,7 +62,7 @@ pub fn rename_playlist(directory: String, playlist_id: String, name: String) -> 
 #[uniffi::export]
 pub fn move_playlist_track(directory: String, playlist_id: String, track_id: String, direction: i32) -> Result<(), CoreError> {
     if !matches!(direction, -1 | 1) { return Err(error("Invalid move direction.")); }
-    let db = storage::Database::at(PathBuf::from(directory).join("state.sqlite"));
+    let db = crate::state_db::at(PathBuf::from(directory).join("state.sqlite"));
     let mut conn = db.open().map_err(error)?;
     let tx = conn.transaction().map_err(error)?;
     let mut ids: Vec<String> = {
@@ -90,7 +90,7 @@ pub fn add_playlist_track(directory: String, playlist_id: String, track_id: Stri
     if track_id.len() != 32 || !track_id.bytes().all(|b| b.is_ascii_hexdigit()) || !root.join(&track_id).is_dir() {
         return Err(error("Track is not in the local library."));
     }
-    let db = storage::Database::at(PathBuf::from(directory).join("state.sqlite"));
+    let db = crate::state_db::at(PathBuf::from(directory).join("state.sqlite"));
     let mut conn = db.open().map_err(error)?;
     let tx = conn.transaction().map_err(error)?;
     let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM playlists WHERE id=?1)", [&playlist_id], |row| row.get(0)).map_err(error)?;
@@ -104,14 +104,14 @@ pub fn add_playlist_track(directory: String, playlist_id: String, track_id: Stri
 
 #[uniffi::export]
 pub fn remove_playlist_track(directory: String, playlist_id: String, track_id: String) -> Result<(), CoreError> {
-    let db = storage::Database::at(PathBuf::from(directory).join("state.sqlite"));
+    let db = crate::state_db::at(PathBuf::from(directory).join("state.sqlite"));
     db.open().map_err(error)?.execute("DELETE FROM playlist_tracks WHERE playlist_id=?1 AND track_id=?2", (&playlist_id, &track_id)).map_err(error)?;
     Ok(())
 }
 
 #[uniffi::export]
 pub fn delete_playlist(directory: String, playlist_id: String) -> Result<(), CoreError> {
-    let db = storage::Database::at(PathBuf::from(directory).join("state.sqlite"));
+    let db = crate::state_db::at(PathBuf::from(directory).join("state.sqlite"));
     let mut conn = db.open().map_err(error)?;
     let tx = conn.transaction().map_err(error)?;
     tx.execute("DELETE FROM playlist_tracks WHERE playlist_id=?1", [&playlist_id]).map_err(error)?;

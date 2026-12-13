@@ -85,8 +85,11 @@ final class Library: NSObject, ObservableObject {
     private let snapshotWriter = DispatchQueue(label: "sonora.playback.snapshot", qos: .utility)
     private var lastSnapshot: PlaybackSnapshot?
     private var hasSubmittedSnapshot = false
+    private var snapshotRevision: UInt64 = 0
+    private var snapshotRetry: Task<Void, Never>?
+    private var snapshotFailures = 0
     private var pendingPosition: Double?
-    private var restoringSeek = false
+    private var seekInFlight = false
     private var seekGeneration = 0
     private var periodicCheckpoint: Any?
     private var commandTargets: [(MPRemoteCommand, Any)] = []
@@ -156,6 +159,7 @@ final class Library: NSObject, ObservableObject {
     }
 
     deinit {
+        snapshotRetry?.cancel()
         if let periodicCheckpoint { player.removeTimeObserver(periodicCheckpoint) }
         for (command, token) in commandTargets { command.removeTarget(token) }
         for token in observers { NotificationCenter.default.removeObserver(token) }
@@ -325,12 +329,28 @@ final class Library: NSObject, ObservableObject {
         if hasSubmittedSnapshot && lastSnapshot == snapshot { return }
         hasSubmittedSnapshot = true
         lastSnapshot = snapshot
+        snapshotRevision &+= 1
+        let revision = snapshotRevision
+        snapshotRetry?.cancel()
         let value = snapshot
         snapshotWriter.async { [weak self] in
-            do { try savePlaybackSnapshot(directory: directory.path, snapshot: value) }
-            catch {
+            do {
+                try savePlaybackSnapshot(directory: directory.path, snapshot: value)
                 Task { @MainActor [weak self] in
-                    if self?.lastSnapshot == value { self?.hasSubmittedSnapshot = false }
+                    guard let self, self.snapshotRevision == revision else { return }
+                    self.snapshotFailures = 0
+                }
+            } catch {
+                Task { @MainActor [weak self] in
+                    guard let self, self.snapshotRevision == revision else { return }
+                    self.hasSubmittedSnapshot = false
+                    self.snapshotFailures = min(self.snapshotFailures + 1, 6)
+                    let delay = UInt64(1 << (self.snapshotFailures - 1)) * 1_000_000_000
+                    self.snapshotRetry = Task { [weak self] in
+                        try? await Task.sleep(nanoseconds: delay)
+                        guard !Task.isCancelled, let self, self.snapshotRevision == revision else { return }
+                        self.persistSnapshot()
+                    }
                 }
             }
         }
@@ -550,7 +570,7 @@ final class Library: NSObject, ObservableObject {
         current = nil
         lastRecent = nil
         pendingPosition = nil
-        restoringSeek = false
+        seekInFlight = false
         seekGeneration &+= 1
         refreshDetails()
         duration = 0
@@ -582,7 +602,7 @@ final class Library: NSObject, ObservableObject {
             refreshDetails()
             duration = track.duration
             let initial = start.isFinite ? max(0, min(start, track.duration > 0 ? max(0, track.duration - 0.01) : start)) : 0
-            restoringSeek = false
+            seekInFlight = false
             seekGeneration &+= 1
             pendingPosition = initial > 0 ? initial : nil
             position = initial
@@ -604,6 +624,9 @@ final class Library: NSObject, ObservableObject {
         guard let item = player.currentItem, ObjectIdentifier(item) == id else { return }
         player.pause()
         playing = false
+        seekGeneration &+= 1
+        pendingPosition = nil
+        seekInFlight = false
         failure = current?.remote == true ? "Server playback failed." : "Unable to play this audio file."
         updateNowPlaying()
     }
@@ -616,23 +639,7 @@ final class Library: NSObject, ObservableObject {
         } else if item.status == .readyToPlay {
             let seconds = item.duration.seconds
             if seconds.isFinite && seconds > 0 { duration = seconds }
-            if let target = pendingPosition, !restoringSeek {
-                restoringSeek = true
-                let generation = seekGeneration
-                let time = min(target, duration > 0 ? max(0, duration - 0.01) : target)
-                player.seek(to: CMTime(seconds: time, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] success in
-                    Task { @MainActor in
-                        guard let self, let item = self.player.currentItem, ObjectIdentifier(item) == id,
-                              self.pendingPosition == target, self.seekGeneration == generation else { return }
-                        self.pendingPosition = nil
-                        self.restoringSeek = false
-                        self.position = success ? time : self.currentTime
-                        if self.playing { self.player.play() }
-                        self.updateNowPlaying()
-                        self.persistSnapshot()
-                    }
-                }
-            }
+            performPendingSeek()
         }
         updateNowPlaying()
     }
@@ -648,12 +655,12 @@ final class Library: NSObject, ObservableObject {
             do {
                 try AVAudioSession.sharedInstance().setCategory(.playback)
                 try AVAudioSession.sharedInstance().setActive(true)
-                if ended {
-                    player.seek(to: .zero)
-                    ended = false
-                }
                 playing = true
-                if pendingPosition == nil { player.play() }
+                if ended {
+                    position = 0
+                    seek()
+                } else if pendingPosition == nil { player.play() }
+                else { performPendingSeek() }
             } catch { failure = "Unable to activate playback." }
         }
         position = currentTime
@@ -661,28 +668,55 @@ final class Library: NSObject, ObservableObject {
         persistSnapshot()
     }
 
-    func seek() {
-        guard position.isFinite, duration.isFinite, duration > 0 else { return }
-        let target = min(max(position, 0), duration)
-        ended = false
-        pendingPosition = nil
-        restoringSeek = false
-        seekGeneration &+= 1
+    // A single pending target is authoritative until AVPlayer completes the
+    // exact seek. Periodic checkpoints cannot replace it with the old clock.
+    private func performPendingSeek() {
+        guard let item = player.currentItem, item.status == .readyToPlay,
+              let target = pendingPosition, !seekInFlight else { return }
+        seekInFlight = true
         let generation = seekGeneration
-        guard let item = player.currentItem else { return }
         let id = ObjectIdentifier(item)
-        player.seek(to: CMTime(seconds: target, preferredTimescale: 600)) { [weak self] _ in
+        let time = max(0, min(target, duration > 0 ? max(0, duration - 0.01) : target))
+        player.pause()
+        player.seek(to: CMTime(seconds: time, preferredTimescale: 600),
+                    toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] success in
             Task { @MainActor in
                 guard let self, let item = self.player.currentItem, ObjectIdentifier(item) == id,
                       self.seekGeneration == generation else { return }
+                self.seekInFlight = false
+                self.pendingPosition = nil
+                if success {
+                    self.position = time
+                    self.persistSnapshot(positionOverride: time)
+                } else {
+                    self.position = self.currentTime
+                    self.persistSnapshot()
+                    self.failure = "Could not seek to the requested position."
+                }
                 if self.playing { self.player.play() }
                 self.updateNowPlaying()
-                self.persistSnapshot()
             }
         }
+    }
+
+    func seek() {
+        guard position.isFinite, duration.isFinite, duration > 0,
+              let item = player.currentItem, item.status != .failed else { return }
+        let target = max(0, min(position, max(0, duration - 0.01)))
+        ended = false
+        seekGeneration &+= 1
+        seekInFlight = false
+        pendingPosition = target
+        item.cancelPendingSeeks()
+        position = target
         persistSnapshot(positionOverride: target)
+        performPendingSeek()
         updateNowPlaying()
     }
+
+    // The tests inspect the decoder's actual time rather than the optimistic UI value.
+    var nativePlaybackPosition: Double { player.currentTime().seconds }
+    var isSeekPending: Bool { pendingPosition != nil }
 
     func previous() {
         guard let index else { return }
