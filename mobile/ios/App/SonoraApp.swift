@@ -809,6 +809,7 @@ private struct LibraryWidthKey: PreferenceKey {
 struct LibraryView: View {
     @ObservedObject var library: Library
     @StateObject private var remote = RemoteLibrary()
+    @StateObject private var serviceAccounts = ServiceAccountsModel()
     @StateObject private var spotify = SpotifyRemoteModel()
     @Environment(\.scenePhase) private var scenePhase
     @State private var showRemote = false
@@ -1237,7 +1238,7 @@ struct LibraryView: View {
                 }
             }
             .sheet(isPresented: $showRemote) {
-                RemoteLibraryView(model: remote, library: library)
+                RemoteLibraryView(model: remote, library: library, accounts: serviceAccounts, spotify: spotify)
             }
             .sheet(isPresented: $showQueueSheet) { PlayingQueueView(library: library) }
             .sheet(isPresented: $showRadio) {

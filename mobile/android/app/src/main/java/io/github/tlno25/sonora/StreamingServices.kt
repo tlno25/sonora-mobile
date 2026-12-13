@@ -34,14 +34,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun StreamingServices(lifecycleOwner: LifecycleOwner, onClose: () -> Unit, onOpenPlayer: () -> Unit) {
+internal fun StreamingServices(lifecycleOwner: LifecycleOwner, onClose: () -> Unit, onOpenPlayer: () -> Unit, initialLink: ServiceLink? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var input by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
     var key by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<ServiceLink>>(emptyList()) }
-    var selected by remember { mutableStateOf<ServiceLink?>(null) }
+    var selected by remember { mutableStateOf(initialLink) }
     var busy by remember { mutableStateOf(false) }
     var searchPlaylists by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }

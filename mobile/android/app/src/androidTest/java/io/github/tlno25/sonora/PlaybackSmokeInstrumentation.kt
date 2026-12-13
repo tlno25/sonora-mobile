@@ -192,17 +192,13 @@ class PlaybackSmokeInstrumentation {
                             !controller.playWhenReady && !controller.isPlaying &&
                             controller.repeatMode == Player.REPEAT_MODE_OFF && !controller.shuffleModeEnabled }
                     }
-                    main {
-                        controller.setMediaItem(track.mediaItem())
-                        controller.prepare()
+                    main { controller.setMediaItem(track.mediaItem()) }
+                    // MediaSession resolves media IDs asynchronously. Wait for the
+                    // accepted item before dispatching prepare and play commands.
+                    until("$extension item accepted", timeout = 15_000) {
+                        main { controller.currentMediaItem?.mediaId == track.id && controller.mediaItemCount == 1 }
                     }
-                    until("$extension decoder prepared", timeout = 30_000) {
-                        main {
-                            controller.playerError?.let { throw IllegalStateException("$extension prepare: ${it.errorCodeName}", it) }
-                            controller.currentMediaItem?.mediaId == track.id && controller.playbackState == Player.STATE_READY
-                        }
-                    }
-                    main { controller.play() }
+                    main { controller.prepare(); controller.play() }
                     try {
                         until("$extension decoder clock", timeout = 30_000) {
                             main {

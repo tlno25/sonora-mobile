@@ -199,7 +199,8 @@ internal class RemoteLibrary private constructor(context: Context) {
 @Composable
 internal fun RemoteLibraryDialog(model: RemoteLibrary, onClose: () -> Unit,
     onPlay: (List<MediaItem>, Int) -> Unit, onDisconnect: () -> Unit,
-    directory: String, onDownloaded: (LocalTrack) -> Unit) {
+    directory: String, onDownloaded: (LocalTrack) -> Unit,
+    onAccount: (io.github.tlno25.sonora.core.PublicProvider) -> Unit) {
     val scope = rememberCoroutineScope()
     var favoriteTarget by remember { mutableStateOf<RemoteTrack?>(null) }
     var downloadTarget by remember { mutableStateOf<RemoteTrack?>(null) }
@@ -220,6 +221,10 @@ internal fun RemoteLibraryDialog(model: RemoteLibrary, onClose: () -> Unit,
         title = { Text(stringResource(R.string.sonora_music_server_2958d)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(enabled = !model.busy, onClick = { onAccount(io.github.tlno25.sonora.core.PublicProvider.YOUTUBE) }) { Text("YouTube Music") }
+                    OutlinedButton(enabled = !model.busy, onClick = { onAccount(io.github.tlno25.sonora.core.PublicProvider.SPOTIFY) }) { Text("Spotify") }
+                }
                 if (model.session == null) {
                     Text(stringResource(R.string.sonora_connect_to_your_own_https_music_server_b170b))
                     if (model.savedAccount) {

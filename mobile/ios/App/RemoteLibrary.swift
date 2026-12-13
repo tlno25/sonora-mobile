@@ -215,6 +215,8 @@ final class RemoteLibrary: ObservableObject {
 struct RemoteLibraryView: View {
     @ObservedObject var model: RemoteLibrary
     @ObservedObject var library: Library
+    @ObservedObject var accounts: ServiceAccountsModel
+    @ObservedObject var spotify: SpotifyRemoteModel
     @Environment(\.dismiss) private var dismiss
     @State private var downloadTarget: RemoteTrack?
 
@@ -231,6 +233,26 @@ struct RemoteLibraryView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("Streaming services") {
+                    NavigationLink {
+                        ServiceAccountView(provider: .youtube, accounts: accounts, spotify: spotify, pauseNative: { library.setPlaying(false) })
+                    } label: {
+                        HStack {
+                            Text("YouTube Music")
+                            Spacer()
+                            if accounts.sessions[.youtube] != nil { Image(systemName: "checkmark.circle.fill").foregroundStyle(.secondary) }
+                        }
+                    }
+                    NavigationLink {
+                        ServiceAccountView(provider: .spotify, accounts: accounts, spotify: spotify, pauseNative: { library.setPlaying(false) })
+                    } label: {
+                        HStack {
+                            Text("Spotify")
+                            Spacer()
+                            if accounts.sessions[.spotify] != nil { Image(systemName: "checkmark.circle.fill").foregroundStyle(.secondary) }
+                        }
+                    }
+                }
                 if model.session == nil {
                     if model.savedAccount {
                         Section("Saved account") {

@@ -17,6 +17,12 @@ struct StreamingServices: View {
     @State private var searchPlaylists = false
     @State private var error: String?
 
+    init(pauseNative: @escaping () -> Void, spotify: SpotifyRemoteModel, initialLink: ServiceLink? = nil) {
+        self.pauseNative = pauseNative
+        self.spotify = spotify
+        _selected = State(initialValue: initialLink)
+    }
+
     var body: some View {
         NavigationStack {
             if let link = selected {

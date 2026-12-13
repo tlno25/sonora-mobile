@@ -1,3 +1,4 @@
+mod service_accounts;
 mod radio;
 mod replaygain;
 mod downloads;

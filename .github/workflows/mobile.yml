@@ -8,7 +8,7 @@ permissions:
   contents: read
 concurrency:
   group: mobile-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   security:
     runs-on: ubuntu-24.04
@@ -53,18 +53,42 @@ jobs:
         run: |
           sdkmanager 'platforms;android-37.2' 'build-tools;37.0.0' 'ndk;30.0.16248370'
           rustup toolchain install
-          rustup target add aarch64-linux-android
+          rustup target add aarch64-linux-android x86_64-linux-android
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: mobile/core
           key: android
+          cache-on-failure: true
       - name: Obtain pinned official Spotify Android SDK
         run: |
           mkdir -p mobile/android/app/libs
           curl --fail --location --retry 3 --output mobile/android/app/libs/spotify-app-remote-release-0.8.0.aar https://github.com/spotify/android-sdk/releases/download/v0.8.0-appremote_v2.1.0-auth/spotify-app-remote-release-0.8.0.aar
           test "$(wc -c < mobile/android/app/libs/spotify-app-remote-release-0.8.0.aar)" -eq 132749
           unzip -tq mobile/android/app/libs/spotify-app-remote-release-0.8.0.aar
-      - run: bash mobile/scripts/build-core.sh android
+      - name: Generate Android UI resources
+        run: python3 mobile/scripts/generate-ui-assets.py android
+      - name: Test shared Rust core
+        run: cargo test --locked --manifest-path mobile/core/Cargo.toml --lib
+      - name: Restore compiled Android core
+        id: android-core
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: |
+            mobile/android/app/src/main/jniLibs
+            mobile/android/app/src/main/java/io/github/tlno25/sonora/core
+          key: android-native-v2-ndk30.0.16248370-${{ runner.arch }}-${{ hashFiles('mobile/core/Cargo.toml', 'mobile/core/Cargo.lock', 'mobile/core/src/**', 'mobile/core/bindings.toml', 'crates/storage/**', 'Cargo.toml', 'rust-toolchain.toml', 'mobile/scripts/build-core.sh') }}
+      - name: Compile Android native libraries and bindings
+        if: steps.android-core.outputs.cache-hit != 'true'
+        run: |
+          bash mobile/scripts/build-core.sh android
+          bash mobile/scripts/build-core.sh android-emulator
+      - uses: actions/cache/save@v6.1.0
+        if: steps.android-core.outputs.cache-hit != 'true'
+        with:
+          path: |
+            mobile/android/app/src/main/jniLibs
+            mobile/android/app/src/main/java/io/github/tlno25/sonora/core
+          key: ${{ steps.android-core.outputs.cache-primary-key }}
       - name: Assemble APK
         run: gradle -p mobile/android assembleDebug --stacktrace
       - name: Package APK
@@ -110,8 +134,6 @@ jobs:
         run: |
           command -v ffmpeg >/dev/null || { sudo apt-get update && sudo apt-get install -y ffmpeg; }
           bash mobile/scripts/generate-codec-fixtures.sh android/app/src/androidTest/assets
-          rustup target add x86_64-linux-android
-          bash mobile/scripts/build-core.sh android-emulator
           gradle -p mobile/android -PsonoraEmulator=true assembleDebug assembleDebugAndroidTest --stacktrace
       - name: Enable emulator acceleration
         run: |
@@ -153,14 +175,42 @@ jobs:
         with:
           workspaces: mobile/core
           key: ios
-      - run: bash mobile/scripts/build-core.sh ios
+          cache-on-failure: true
+      - name: Record Xcode cache version
+        id: xcode
+        run: echo "version=$(xcodebuild -version | tr '\n' '-')" >> "$GITHUB_OUTPUT"
+      - name: Generate iOS UI resources
+        run: python3 mobile/scripts/generate-ui-assets.py ios
+      - name: Restore compiled iOS core
+        id: ios-core
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: mobile/ios/Generated
+          key: ios-native-v2-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('mobile/core/Cargo.toml', 'mobile/core/Cargo.lock', 'mobile/core/src/**', 'mobile/core/bindings.toml', 'crates/storage/**', 'Cargo.toml', 'rust-toolchain.toml', 'mobile/scripts/build-core.sh') }}
+      - name: Compile iOS native libraries and bindings
+        if: steps.ios-core.outputs.cache-hit != 'true'
+        run: bash mobile/scripts/build-core.sh ios
+      - uses: actions/cache/save@v6.1.0
+        if: steps.ios-core.outputs.cache-hit != 'true'
+        with:
+          path: mobile/ios/Generated
+          key: ${{ steps.ios-core.outputs.cache-primary-key }}
+      - name: Cache Swift package downloads
+        uses: actions/cache@v6.1.0
+        with:
+          path: ${{ runner.temp }}/sonora-spm
+          key: spm-v1-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('mobile/ios/project.yml') }}
       - name: Generate native decoder fixtures
         run: |
           command -v ffmpeg >/dev/null || brew install ffmpeg
           bash mobile/scripts/generate-codec-fixtures.sh ios/Tests/Fixtures
+      - name: Configure optional public Google OAuth client
+        env:
+          GOOGLE_IOS_CLIENT_ID: ${{ vars.GOOGLE_IOS_CLIENT_ID }}
+        run: python3 mobile/scripts/configure-google-ios.py
       - run: cd mobile/ios && xcodegen generate
       - name: Build unsigned device app
-        run: xcodebuild -project mobile/ios/SonoraMobile.xcodeproj -scheme SonoraMobile -configuration Release -destination 'generic/platform=iOS' -derivedDataPath mobile/ios/DerivedData/device CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+        run: xcodebuild -clonedSourcePackagesDirPath "$RUNNER_TEMP/sonora-spm" -project mobile/ios/SonoraMobile.xcodeproj -scheme SonoraMobile -configuration Release -destination 'generic/platform=iOS' -derivedDataPath mobile/ios/DerivedData/device CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
       - name: Package IPA
         run: |
           app="$PWD/mobile/ios/DerivedData/device/Build/Products/Release-iphoneos/SonoraMobile.app"
@@ -196,7 +246,7 @@ jobs:
           xcrun simctl bootstatus "$device" -b
       - name: Test shared core and playback on iOS simulator
         run: |
-          xcodebuild -project mobile/ios/SonoraMobile.xcodeproj -scheme SonoraMobile -configuration Debug -destination "platform=iOS Simulator,id=$SONORA_IPHONE" -derivedDataPath mobile/ios/DerivedData/simulator -resultBundlePath "$RUNNER_TEMP/sonora-ios-unit-tests.xcresult" -parallel-testing-enabled NO -only-testing:SonoraMobileTests CODE_SIGNING_ALLOWED=NO test
+          xcodebuild -clonedSourcePackagesDirPath "$RUNNER_TEMP/sonora-spm" -project mobile/ios/SonoraMobile.xcodeproj -scheme SonoraMobile -configuration Debug -destination "platform=iOS Simulator,id=$SONORA_IPHONE" -derivedDataPath mobile/ios/DerivedData/simulator -resultBundlePath "$RUNNER_TEMP/sonora-ios-unit-tests.xcresult" -parallel-testing-enabled NO -only-testing:SonoraMobileTests CODE_SIGNING_ALLOWED=NO test
       - name: Verify iPhone workspace
         run: |
           # Isolate UI startup from the unit tests' audio sessions and simulator state.
@@ -204,7 +254,7 @@ jobs:
             xcrun simctl shutdown "$SONORA_IPHONE"
           fi
           xcrun simctl bootstatus "$SONORA_IPHONE" -b
-          xcodebuild -project mobile/ios/SonoraMobile.xcodeproj -scheme SonoraMobile -configuration Debug -destination "platform=iOS Simulator,id=$SONORA_IPHONE" -derivedDataPath mobile/ios/DerivedData/simulator -resultBundlePath "$RUNNER_TEMP/sonora-ios-tests.xcresult" -parallel-testing-enabled NO -only-testing:SonoraMobileUITests/WorkspaceTests CODE_SIGNING_ALLOWED=NO test
+          xcodebuild -clonedSourcePackagesDirPath "$RUNNER_TEMP/sonora-spm" -project mobile/ios/SonoraMobile.xcodeproj -scheme SonoraMobile -configuration Debug -destination "platform=iOS Simulator,id=$SONORA_IPHONE" -derivedDataPath mobile/ios/DerivedData/simulator -resultBundlePath "$RUNNER_TEMP/sonora-ios-tests.xcresult" -parallel-testing-enabled NO -only-testing:SonoraMobileUITests/WorkspaceTests CODE_SIGNING_ALLOWED=NO test
       - name: Verify iPad workspace
         run: |
           if xcrun simctl list devices booted | grep -Fq "$SONORA_IPHONE"; then
@@ -212,7 +262,7 @@ jobs:
           fi
           device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k,v in sorted(d.items(),reverse=True) if "iOS" in k for x in v if x["name"].startswith("iPad")))')
           xcrun simctl bootstatus "$device" -b
-          xcodebuild -project mobile/ios/SonoraMobile.xcodeproj -scheme SonoraMobile -configuration Debug -destination "platform=iOS Simulator,id=$device" -derivedDataPath mobile/ios/DerivedData/simulator -resultBundlePath "$RUNNER_TEMP/sonora-ipad-tests.xcresult" -parallel-testing-enabled NO -only-testing:SonoraMobileUITests/WorkspaceTests CODE_SIGNING_ALLOWED=NO test
+          xcodebuild -clonedSourcePackagesDirPath "$RUNNER_TEMP/sonora-spm" -project mobile/ios/SonoraMobile.xcodeproj -scheme SonoraMobile -configuration Debug -destination "platform=iOS Simulator,id=$device" -derivedDataPath mobile/ios/DerivedData/simulator -resultBundlePath "$RUNNER_TEMP/sonora-ipad-tests.xcresult" -parallel-testing-enabled NO -only-testing:SonoraMobileUITests/WorkspaceTests CODE_SIGNING_ALLOWED=NO test
       - name: Capture simulator startup diagnostics
         if: failure()
         run: |

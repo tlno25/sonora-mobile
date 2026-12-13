@@ -136,6 +136,8 @@ class MainActivity : ComponentActivity() {
         val remote = remember { RemoteLibrary.shared(applicationContext) }
         var showRemote by remember { mutableStateOf(false) }
         var showServices by remember { mutableStateOf(false) }
+        var accountProvider by remember { mutableStateOf<io.github.tlno25.sonora.core.PublicProvider?>(null) }
+        var serviceLink by remember { mutableStateOf<io.github.tlno25.sonora.core.ServiceLink?>(null) }
         var showRadio by remember { mutableStateOf(false) }
         var showSettings by remember { mutableStateOf(false) }
         var showPresets by remember { mutableStateOf(false) }
@@ -703,7 +705,12 @@ class MainActivity : ComponentActivity() {
             player.play()
             showRadio = false
         })
-        if (showServices) StreamingServices(lifecycleOwner = this@MainActivity, onClose = { showServices = false }, onOpenPlayer = { player.pause() })
+        if (showServices) StreamingServices(lifecycleOwner = this@MainActivity,
+            onClose = { showServices = false; serviceLink = null }, onOpenPlayer = { player.pause() }, initialLink = serviceLink)
+        accountProvider?.let { provider ->
+            ServiceAccountScreen(provider, this@MainActivity, onClose = { accountProvider = null; showRemote = true },
+                onSelect = { link -> accountProvider = null; serviceLink = link; player.pause(); showServices = true })
+        }
         if (showSettings) AlertDialog(onDismissRequest = { showSettings = false }, title = { Text(stringResource(R.string.sonora_settings_74a88)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -830,6 +837,7 @@ class MainActivity : ComponentActivity() {
                 if (selected >= 0) order.drop(selected + 1).sortedDescending().forEach { player.removeMediaItem(it) }
             })
         if (showRemote) RemoteLibraryDialog(remote, onClose = { showRemote = false },
+            onAccount = { provider -> showRemote = false; accountProvider = provider },
             directory = filesDir.absolutePath, onDownloaded = { added ->
                 tracks = (tracks.filterNot { it.id == added.id } + added).sortedBy { it.title.lowercase() }
             },
