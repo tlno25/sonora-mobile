@@ -21,6 +21,7 @@ pub struct LocalTrack {
     pub disc_number: u32,
     pub track_number: u32,
     pub duration_ms: u64,
+    pub gain_milli: u32,
 }
 
 fn storage_error(error: impl std::fmt::Display) -> CoreError {
@@ -52,7 +53,8 @@ pub(crate) fn describe(id: String, path: PathBuf) -> LocalTrack {
     let track_number = tag.and_then(|tag| tag.track()).unwrap_or(0);
     let duration_ms = tagged.as_ref().map(|file| file.properties().duration().as_millis()
         .min(u64::MAX as u128) as u64).unwrap_or(0);
-    LocalTrack { id, path: path.to_string_lossy().into_owned(), title, artist, album, album_artist, disc_number, track_number, duration_ms }
+    let gain_milli = tagged.as_ref().map(crate::replaygain::track_gain).unwrap_or(1000);
+    LocalTrack { id, path: path.to_string_lossy().into_owned(), title, artist, album, album_artist, disc_number, track_number, duration_ms, gain_milli }
 }
 
 #[uniffi::export]
@@ -82,14 +84,14 @@ fn file_stamp(metadata: &fs::Metadata) -> Option<(i64,i64)> {
 }
 fn cache_value(track: &LocalTrack) -> String {
     json!({
-        "version": 1, "title": track.title, "artist": track.artist, "album": track.album,
+        "version": 2, "title": track.title, "artist": track.artist, "album": track.album,
         "album_artist": track.album_artist, "disc": track.disc_number,
-        "track": track.track_number, "duration_ms": track.duration_ms
+        "track": track.track_number, "duration_ms": track.duration_ms, "gain_milli": track.gain_milli
     }).to_string()
 }
 fn cached_track(id: String, path: &Path, raw: &str) -> Option<LocalTrack> {
     let value: Value = serde_json::from_str(raw).ok()?;
-    if value["version"].as_u64()? != 1 { return None; }
+    if value["version"].as_u64()? != 2 { return None; }
     Some(LocalTrack {
         id, path: path.to_string_lossy().into_owned(),
         title: value["title"].as_str()?.into(),
@@ -99,6 +101,7 @@ fn cached_track(id: String, path: &Path, raw: &str) -> Option<LocalTrack> {
         disc_number: u32::try_from(value["disc"].as_u64()?).ok()?,
         track_number: u32::try_from(value["track"].as_u64()?).ok()?,
         duration_ms: value["duration_ms"].as_u64()?,
+        gain_milli: u32::try_from(value["gain_milli"].as_u64()?).ok()?.min(1000),
     })
 }
 fn valid_track_id(id: &str) -> bool {

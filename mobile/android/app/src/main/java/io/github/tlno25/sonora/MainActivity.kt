@@ -63,12 +63,14 @@ class MainActivity : ComponentActivity() {
     private var connected by mutableStateOf(false)
     private var appearance by mutableStateOf("System")
     private var adaptiveTheme by mutableStateOf(false)
+    private var replayGain by mutableStateOf(false)
     private var currentTheme by mutableStateOf<io.github.tlno25.sonora.core.ArtworkTheme?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         appearance = getPreferences(MODE_PRIVATE).getString("appearance", "System") ?: "System"
         adaptiveTheme = getPreferences(MODE_PRIVATE).getBoolean("adaptiveTheme", false)
+        replayGain = getSharedPreferences("audio", MODE_PRIVATE).getBoolean("replayGain", false)
         controllerFuture = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java))).buildAsync()
         controllerFuture.addListener({
             try {
@@ -695,6 +697,15 @@ class MainActivity : ComponentActivity() {
                             getPreferences(MODE_PRIVATE).edit().putBoolean("adaptiveTheme", it).apply()
                         })
                     }
+                    Text("Playback", style = MaterialTheme.typography.titleMedium)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Text("ReplayGain normalization", modifier = Modifier.weight(1f))
+                        Switch(checked = replayGain, onCheckedChange = {
+                            replayGain = it
+                            getSharedPreferences("audio", MODE_PRIVATE).edit().putBoolean("replayGain", it).apply()
+                        })
+                    }
+                    Text("Uses local file ReplayGain tags to reduce loud tracks; never boosts quiet tracks.", style = MaterialTheme.typography.bodySmall)
                     Text("Sources", style = MaterialTheme.typography.titleMedium)
                     TextButton(onClick = { showSettings = false; showRemote = true }) { Text("Music servers") }
                     TextButton(onClick = { showSettings = false; showServices = true }) { Text("YouTube / Spotify") }

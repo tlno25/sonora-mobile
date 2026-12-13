@@ -2,6 +2,7 @@ package io.github.tlno25.sonora
 
 import android.content.Context
 import android.net.Uri
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.C
@@ -25,7 +26,8 @@ import java.util.concurrent.Executors
 
 internal fun LocalTrack.mediaItem(): MediaItem =
     MediaItem.Builder().setMediaId(id).setMediaMetadata(
-        MediaMetadata.Builder().setTitle(title).setArtist(artist).setAlbumTitle(album).build()
+        MediaMetadata.Builder().setTitle(title).setArtist(artist).setAlbumTitle(album)
+            .setExtras(Bundle().apply { putInt("sonora.gain_milli", gainMilli.toInt().coerceIn(0, 1000)) }).build()
     ).build()
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)

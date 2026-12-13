@@ -17,6 +17,7 @@ struct PlaybackEntry {
     let artist: String
     let album: String
     let duration: Double
+    let gainMilli: UInt32
     let url: URL
     let remote: Bool
     let remoteSource: RemoteSource?
@@ -32,6 +33,7 @@ struct PlaybackEntry {
         artist = track.artist
         album = track.album
         duration = Double(track.durationMs) / 1000
+        gainMilli = track.gainMilli
         url = URL(fileURLWithPath: track.path)
         remote = false
         remoteSource = nil
@@ -43,6 +45,7 @@ struct PlaybackEntry {
         artist = track.artist
         album = track.album
         duration = Double(track.durationMs) / 1000
+        gainMilli = 1000
         self.url = url
         remote = true
         remoteSource = RemoteSource(session: session, track: track)
@@ -58,6 +61,7 @@ final class Library: NSObject, ObservableObject {
     @Published private(set) var playlists: [LocalPlaylist] = []
     @Published private(set) var current: PlaybackEntry?
     @Published private(set) var playing = false
+    @Published private(set) var replayGain = UserDefaults.standard.bool(forKey: "sonora.replayGain")
     @Published private(set) var duration = 0.0
     @Published var position = 0.0
     @Published private(set) var loading = true
@@ -593,6 +597,15 @@ final class Library: NSObject, ObservableObject {
         return seconds.isFinite ? max(0, seconds) : 0
     }
 
+    func setReplayGain(_ enabled: Bool) {
+        replayGain = enabled
+        UserDefaults.standard.set(enabled, forKey: "sonora.replayGain")
+        applyNormalization()
+    }
+    private func applyNormalization() {
+        player.volume = replayGain ? Float(min(1000,current?.gainMilli ?? 1000))/1000 : 1
+    }
+
     private func open(at selected: Int, autoplay: Bool = true, start: Double = 0) {
         guard queue.indices.contains(selected) else { return }
         let track = queue[selected]
@@ -605,6 +618,7 @@ final class Library: NSObject, ObservableObject {
             player.replaceCurrentItem(with: item)
             index = selected
             current = track
+            applyNormalization()
             refreshDetails()
             duration = track.duration
             let initial = start.isFinite ? max(0, min(start, track.duration > 0 ? max(0, track.duration - 0.01) : start)) : 0
@@ -1191,6 +1205,10 @@ struct LibraryView: View {
                             }
                             Toggle("Adaptive artwork theme", isOn: $adaptiveTheme).disabled(preset != nil)
                             Text("Liquid Glass on iOS 26 and later").foregroundStyle(.secondary)
+                        }
+                        Section("Playback") {
+                            Toggle("ReplayGain normalization", isOn: Binding(get: { library.replayGain }, set: { library.setReplayGain($0) }))
+                            Text("Uses local file ReplayGain tags to reduce loud tracks; never boosts quiet tracks.").font(.caption).foregroundStyle(.secondary)
                         }
                         Section("Sources") {
                             Button("Music servers") { showSettings = false; showRemote = true }
