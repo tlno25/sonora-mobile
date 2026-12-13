@@ -125,4 +125,17 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(japanese.localizedString(forKey: "Settings", value: nil, table: nil), "設定")
         XCTAssertEqual(japanese.localizedString(forKey: "Library", value: nil, table: nil), "ライブラリ")
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    func testVisualFixtureIsReadyForWorkspace() throws {
+        let root = try VisualFixture.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let tracks = try listLocalTracks(directory: root.path)
+        XCTAssertEqual(Set(tracks.map(\.title)), Set(["Ocean Signals", "Nightfall", "Blue Horizon"]))
+        XCTAssertEqual(try listPlaylists(directory: root.path).count, 1)
+        let saved = try XCTUnwrap(loadPlaybackSnapshot(directory: root.path))
+        XCTAssertEqual(saved.trackIds.count, 3)
+        XCTAssertEqual(tracks.first { $0.id == saved.selectedId }?.title, "Ocean Signals")
+    }
+    #endif
 }

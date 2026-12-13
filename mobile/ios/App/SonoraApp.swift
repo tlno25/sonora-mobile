@@ -8,7 +8,12 @@ import UIKit
 @main
 struct SonoraApp: App {
     @StateObject private var library = Library()
-    var body: some Scene { WindowGroup { LibraryView(library: library) } }
+    var body: some Scene {
+        WindowGroup {
+            LibraryView(library: library)
+                .task { await library.load() }
+        }
+    }
 }
 
 struct PlaybackEntry {
@@ -512,7 +517,9 @@ final class Library: NSObject, ObservableObject {
             var override = directoryOverride
             #if DEBUG && targetEnvironment(simulator)
             if override == nil && VisualFixture.enabled {
-                override = try await Task.detached(priority: .utility) { try VisualFixture.make() }.value
+                print("SonoraStartup: fixture begin")
+                override = try await Task.detached(priority: .userInitiated) { try VisualFixture.make() }.value
+                print("SonoraStartup: fixture complete")
             }
             #endif
             if let override { folder = override }
@@ -521,10 +528,16 @@ final class Library: NSObject, ObservableObject {
                     in: .userDomainMask, appropriateFor: nil, create: true)
                     .appendingPathComponent("Sonora", isDirectory: true)
             }
-            let rows = try await Task.detached {
+            #if DEBUG
+            print("SonoraStartup: library read begin")
+            #endif
+            let rows = try await Task.detached(priority: .userInitiated) {
                 _ = try initializeLibrary(directory: folder.path)
                 return (try listLocalTracks(directory: folder.path), try listPlaylists(directory: folder.path), try? loadPlaybackSnapshot(directory: folder.path), try listFavoriteIds(directory: folder.path), try listRecentIds(directory: folder.path))
             }.value
+            #if DEBUG
+            print("SonoraStartup: library read complete, songs=\(rows.0.count)")
+            #endif
             directory = folder
             tracks = rows.0
             playlists = rows.1
@@ -762,7 +775,12 @@ final class Library: NSObject, ObservableObject {
     }
 
     func update(seeking: Bool) {
-        if !seeking && !isExpandedSeeking { position = duration > 0 ? min(currentTime, duration) : 0 }
+        // Publishing an unchanged zero every tick invalidates the entire
+        // library while its startup task is running (and while paused).
+        if !seeking && !isExpandedSeeking {
+            let next = duration > 0 ? min(currentTime, duration) : 0
+            if abs(next - position) > 0.001 { position = next }
+        }
         if let item = player.currentItem {
             let seconds = item.duration.seconds
             if seconds.isFinite && seconds > 0 && abs(seconds - duration) > 0.1 { duration = seconds }
@@ -978,6 +996,9 @@ struct LibraryView: View {
                                 .foregroundStyle(palette.muted)
                             HStack(spacing: 8) {
                                 Button { navigate("Songs") } label: { Label("\(library.tracks.count) songs", systemImage: "music.note") }
+                                    .disabled(library.loading)
+                                    .accessibilityIdentifier("home-song-count")
+                                    .accessibilityValue(String(library.tracks.count))
                                 Button { navigate("Favorites") } label: { Label("\(library.favorites.count) favorites", systemImage: "heart") }
                             }.buttonStyle(.bordered)
                             Button { navigate("Recents") } label: { Label("Recently played", systemImage: "clock") }
@@ -1272,7 +1293,6 @@ struct LibraryView: View {
                 }
             }
             .onReceive(tick) { _ in library.update(seeking: seeking) }
-            .task { await library.load() }
             .alert("Sonora", isPresented: Binding(get: { library.failure != nil }, set: { if !$0 { library.failure = nil } })) {
                 Button("OK", role: .cancel) { library.failure = nil }
             } message: { Text(library.failure ?? "") }
@@ -1296,7 +1316,7 @@ struct LibraryView: View {
                             }
                             Spacer(minLength: 0)
                         }.contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityLabel("Open now playing")
+                    }.buttonStyle(.plain).accessibilityLabel("Open now playing").accessibilityIdentifier("mini-player-open")
                     Button { library.previous() } label: { SonoraIcon(name: "skip-back") }
                         .frame(width: 40,height: 44).accessibilityLabel("Previous")
                     Button { library.toggle() } label: { SonoraIcon(name: library.playing ? "pause-filled" : "play-filled", size: 26) }

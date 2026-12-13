@@ -16,12 +16,14 @@ enum VisualFixture {
         let directory = root.path
         _ = try initializeLibrary(directory: directory)
         let names = ["Ocean Signals", "Nightfall", "Blue Horizon"]
+        let cover = artwork()
         var ids: [String] = []
         for (index, title) in names.enumerated() {
             let source = root.appendingPathComponent(title + ".wav")
-            try wave(title: title, track: index + 1).write(to: source)
+            try wave(title: title, track: index + 1, picture: cover).write(to: source)
             let added = try importLocalTrack(directory: directory, source: source.path, name: title + ".wav")
             ids.append(added.id)
+            print("SonoraStartup: imported fixture \(index + 1)")
             try FileManager.default.removeItem(at: source)
         }
         let playlist = try createPlaylist(directory: directory, name: "Evening listening")
@@ -56,7 +58,7 @@ enum VisualFixture {
         return data as Data
     }
 
-    private static func wave(title: String, track: Int) -> Data {
+    private static func wave(title: String, track: Int, picture: Data) -> Data {
         var body = Data()
         func append<T: FixedWidthInteger>(_ value: T, to data: inout Data) {
             var v = value.littleEndian
@@ -83,7 +85,6 @@ enum VisualFixture {
         for (name,text) in [("TIT2",title),("TPE1","Sonora Studio"),("TALB","Tidal Lights"),("TPE2","Sonora Studio"),("TRCK",String(track))] {
             tag.append(frame(name, Data([0]) + Data(text.utf8)))
         }
-        let picture = artwork()
         if !picture.isEmpty {
             var apic = Data([0]); apic.append(contentsOf: "image/png".utf8)
             apic.append(contentsOf: [0,3,0]); apic.append(picture)

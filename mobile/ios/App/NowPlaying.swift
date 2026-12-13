@@ -102,83 +102,87 @@ struct NowPlayingView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                if let track = library.current {
-                    VStack(spacing: 18) {
-                        if sizeClass == .regular {
-                            HStack(alignment: .center, spacing: 32) {
-                                CoverArtwork(image: library.artwork).aspectRatio(1, contentMode: .fit)
-                                    .frame(maxWidth: 420)
-                                lyrics.frame(maxWidth: .infinity)
+            GeometryReader { viewport in
+                ScrollView {
+                    if let track = library.current {
+                        VStack(spacing: 18) {
+                            if sizeClass == .regular {
+                                HStack(alignment: .center, spacing: 32) {
+                                    CoverArtwork(image: library.artwork)
+                                        .frame(width: max(0, min(420, (viewport.size.width - 80) / 2)),
+                                               height: max(0, min(420, (viewport.size.width - 80) / 2)))
+                                    lyrics.frame(maxWidth: .infinity)
+                                }
+                            } else if showingLyrics {
+                                lyrics
+                            } else {
+                                CoverArtwork(image: library.artwork)
+                                    .aspectRatio(1, contentMode: .fit)
+                                    .frame(width: max(0, min(420, viewport.size.width - 48, viewport.size.height - 330)),
+                                           height: max(0, min(420, viewport.size.width - 48, viewport.size.height - 330)))
                             }
-                        } else if showingLyrics {
-                            lyrics
-                        } else {
-                            CoverArtwork(image: library.artwork)
-                                .aspectRatio(1, contentMode: .fit)
-                                .frame(maxWidth: 420)
-                        }
-                        VStack(spacing: 4) {
-                            Text(track.title).font(.title2.bold()).lineLimit(2)
-                            Text(track.artist).font(.body).foregroundStyle(.secondary)
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                        Slider(value: $library.position, in: 0...max(library.duration, 1), onEditingChanged: {
-                            seeking = $0
-                            library.isExpandedSeeking = $0
-                            if !$0 { library.seek() }
-                        }).disabled(library.duration <= 0)
-                        HStack {
-                            Text(time(library.position))
-                            Spacer()
-                            Text(time(library.duration))
-                        }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        HStack(spacing: 36) {
-                            Button { library.previous() } label: {
-                                SonoraIcon(name: "skip-back", size: 26)
-                            }.accessibilityLabel("Previous")
-                            Button { library.toggle() } label: {
-                                SonoraIcon(name: library.playing ? "pause-filled" : "play-filled", size: 38)
-                                    .frame(width: 64,height: 56).sonoraGlass(radius: 28, interactive: true)
-                            }.accessibilityLabel(library.playing ? "Pause" : "Play")
-                                .accessibilityIdentifier("expanded-play-pause")
-                            Button { library.next() } label: {
-                                SonoraIcon(name: "skip-forward", size: 26)
-                            }.disabled(!library.hasNext).accessibilityLabel("Next")
-                        }
-                        HStack {
-                            Button { library.toggleShuffle() } label: {
-                                SonoraIcon(name: "shuffle").padding(10)
-                                    .background(library.shuffling ? Color.accentColor.opacity(0.15) : Color.clear, in: Capsule())
-                            }.accessibilityLabel("Shuffle").accessibilityAddTraits(library.shuffling ? .isSelected : [])
-                            Spacer()
-                            Button { showingLyrics.toggle() } label: {
-                                Image(systemName: showingLyrics ? "photo" : "quote.bubble").padding(10)
-                            }.accessibilityLabel(showingLyrics ? "Artwork" : "Lyrics")
-                            Spacer()
-                            Button { library.cycleRepeat() } label: {
-                                SonoraIcon(name: library.repeatMode == .one ? "repeat-one" : "repeat").padding(10)
-                                    .background(library.repeatMode != .off ? Color.accentColor.opacity(0.15) : Color.clear, in: Capsule())
-                            }.accessibilityLabel(library.repeatMode.label)
-                        }
-                        if showingLyrics || sizeClass == .regular {
-                            if library.onlineBusy { ProgressView() }
-                            if let status = library.onlineStatus { Text(status).font(.caption).foregroundStyle(.secondary) }
-                            Button("Find lyrics online", systemImage: "magnifyingglass") { confirmLookup = true }
-                                .disabled(library.onlineBusy)
-                        }
-                        if (showingLyrics || sizeClass == .regular) && !track.remote {
-                            Button("Import lyrics", systemImage: "doc.badge.plus") {
-                                lyricTarget = track.id
-                                importing = true
+                            VStack(spacing: 4) {
+                                Text(track.title).font(.title2.bold()).lineLimit(2)
+                                Text(track.artist).font(.body).foregroundStyle(.secondary)
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                            Slider(value: $library.position, in: 0...max(library.duration, 1), onEditingChanged: {
+                                seeking = $0
+                                library.isExpandedSeeking = $0
+                                if !$0 { library.seek() }
+                            }).disabled(library.duration <= 0)
+                            HStack {
+                                Text(time(library.position))
+                                Spacer()
+                                Text(time(library.duration))
+                            }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            HStack(spacing: 36) {
+                                Button { library.previous() } label: {
+                                    SonoraIcon(name: "skip-back", size: 26)
+                                }.accessibilityLabel("Previous")
+                                Button { library.toggle() } label: {
+                                    SonoraIcon(name: library.playing ? "pause-filled" : "play-filled", size: 38)
+                                        .frame(width: 64,height: 56).sonoraGlass(radius: 28, interactive: true)
+                                }.accessibilityLabel(library.playing ? "Pause" : "Play")
+                                    .accessibilityIdentifier("expanded-play-pause")
+                                Button { library.next() } label: {
+                                    SonoraIcon(name: "skip-forward", size: 26)
+                                }.disabled(!library.hasNext).accessibilityLabel("Next")
+                            }
+                            HStack {
+                                Button { library.toggleShuffle() } label: {
+                                    SonoraIcon(name: "shuffle").padding(10)
+                                        .background(library.shuffling ? Color.accentColor.opacity(0.15) : Color.clear, in: Capsule())
+                                }.accessibilityLabel("Shuffle").accessibilityAddTraits(library.shuffling ? .isSelected : [])
+                                Spacer()
+                                Button { showingLyrics.toggle() } label: {
+                                    Image(systemName: showingLyrics ? "photo" : "quote.bubble").padding(10)
+                                }.accessibilityLabel(showingLyrics ? "Artwork" : "Lyrics")
+                                Spacer()
+                                Button { library.cycleRepeat() } label: {
+                                    SonoraIcon(name: library.repeatMode == .one ? "repeat-one" : "repeat").padding(10)
+                                        .background(library.repeatMode != .off ? Color.accentColor.opacity(0.15) : Color.clear, in: Capsule())
+                                }.accessibilityLabel(library.repeatMode.label)
+                            }
+                            if showingLyrics || sizeClass == .regular {
+                                if library.onlineBusy { ProgressView() }
+                                if let status = library.onlineStatus { Text(status).font(.caption).foregroundStyle(.secondary) }
+                                Button("Find lyrics online", systemImage: "magnifyingglass") { confirmLookup = true }
+                                    .disabled(library.onlineBusy)
+                            }
+                            if (showingLyrics || sizeClass == .regular) && !track.remote {
+                                Button("Import lyrics", systemImage: "doc.badge.plus") {
+                                    lyricTarget = track.id
+                                    importing = true
+                                }
                             }
                         }
+                        .padding(24)
+                        .frame(maxWidth: sizeClass == .regular ? 1000 : 560)
+                        .frame(maxWidth: .infinity)
+                        .buttonStyle(.plain)
+                    } else {
+                        ContentUnavailableView("Nothing playing", systemImage: "music.note")
                     }
-                    .padding(24)
-                    .frame(maxWidth: sizeClass == .regular ? 1000 : 560)
-                    .frame(maxWidth: .infinity)
-                    .buttonStyle(.plain)
-                } else {
-                    ContentUnavailableView("Nothing playing", systemImage: "music.note")
                 }
             }
             .background {
@@ -198,6 +202,7 @@ struct NowPlayingView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Queue", systemImage: "list.bullet") { showingQueue = true }
+                        .accessibilityIdentifier("expanded-queue")
                 }
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
