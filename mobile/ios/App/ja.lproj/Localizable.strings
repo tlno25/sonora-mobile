@@ -135,3 +135,9 @@
 "Track actions" = "楽曲の操作";
 "Liquid Glass on iOS 26 and later" = "iOS 26 以降では Liquid Glass を使用します。";
 "Results" = "検索結果";
+
+"Internet radio" = "インターネットラジオ";
+"Use a public HTTPS audio stream without login details or URL parameters." = "ログイン情報や URL パラメータのない公開 HTTPS 音声ストリームを使用してください。";
+"Station name" = "放送局名";
+"Add station" = "放送局を追加";
+"Could not update radio stations. Check the name and stream address." = "放送局を更新できませんでした。名前とストリームの URL を確認してください。";

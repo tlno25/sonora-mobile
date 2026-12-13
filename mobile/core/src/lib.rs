@@ -1,3 +1,4 @@
+mod radio;
 mod replaygain;
 mod downloads;
 mod server_browse;

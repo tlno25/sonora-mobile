@@ -135,3 +135,9 @@
 "Track actions" = "Track actions";
 "Liquid Glass on iOS 26 and later" = "Liquid Glass on iOS 26 and later";
 "Results" = "Results";
+
+"Internet radio" = "Internet radio";
+"Use a public HTTPS audio stream without login details or URL parameters." = "Use a public HTTPS audio stream without login details or URL parameters.";
+"Station name" = "Station name";
+"Add station" = "Add station";
+"Could not update radio stations. Check the name and stream address." = "Could not update radio stations. Check the name and stream address.";

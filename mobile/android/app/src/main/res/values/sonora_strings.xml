@@ -137,4 +137,12 @@
   <string name="sonora_track_actions_609e9">Track actions</string>
   <string name="sonora_liquid_glass_on_ios_26_and_later_0efff">Liquid Glass on iOS 26 and later</string>
   <string name="sonora_results_219c4">Results</string>
+    <string name="radio_stations">Internet radio</string>
+    <string name="radio_hint">Use a public HTTPS audio stream without login details or URL parameters.</string>
+    <string name="radio_name">Station name</string>
+    <string name="radio_add">Add station</string>
+    <string name="radio_error">Could not update radio stations. Check the name and stream address.</string>
+    <string name="radio_play">Play</string>
+    <string name="radio_delete">Delete</string>
+    <string name="radio_close">Done</string>
 </resources>

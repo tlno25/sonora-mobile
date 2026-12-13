@@ -39,6 +39,18 @@ struct PlaybackEntry {
         remoteSource = nil
     }
 
+    init(radio station: MobileRadioStation, url: URL) {
+        id = "remote:radio:" + UUID().uuidString
+        title = station.name
+        artist = String(localized: "Internet radio")
+        album = ""
+        duration = 0
+        gainMilli = 1000
+        self.url = url
+        remote = true
+        remoteSource = nil
+    }
+
     init(remote track: RemoteTrack, url: URL, session: ServerSession) {
         id = "remote:" + UUID().uuidString
         title = track.title
@@ -444,7 +456,7 @@ final class Library: NSObject, ObservableObject {
                 if let source = track.remoteSource {
                     return try? source.session.trackDetails(track: source.track)
                 }
-                guard let directory else { return nil }
+                guard !track.remote, let directory else { return nil }
                 return try? localTrackDetails(directory: directory.path, trackId: id)
             }.value
             guard !Task.isCancelled, let self, self.current?.id == id, let result else { return }
@@ -783,6 +795,7 @@ struct LibraryView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var showRemote = false
     @State private var showServices = false
+    @State private var showRadio = false
     @State private var showSettings = false
     @State private var showQueueSidebar = false
     @State private var showQueueSheet = false
@@ -995,6 +1008,7 @@ struct LibraryView: View {
                 if browse == "Services" {
                     Section("Streaming") {
                         Button { showServices = true } label: { Label("YouTube / Spotify", systemImage: "play.rectangle") }
+                        Button { showRadio = true } label: { Label("Internet radio", systemImage: "radio") }
                         Button { showRemote = true } label: { Label("Subsonic · Jellyfin · Plex", systemImage: "server.rack") }
                     }
                 }
@@ -1194,6 +1208,15 @@ struct LibraryView: View {
                 RemoteLibraryView(model: remote, library: library)
             }
             .sheet(isPresented: $showQueueSheet) { PlayingQueueView(library: library) }
+            .sheet(isPresented: $showRadio) {
+                if let directory = library.artworkDirectory {
+                    RadioStationsView(directory: directory) { station in
+                        guard let url = URL(string: station.address), url.scheme == "https" else { return }
+                        library.playRemote([PlaybackEntry(radio: station, url: url)], at: 0)
+                        showRadio = false
+                    }
+                }
+            }
             .sheet(isPresented: $showServices) { StreamingServices(pauseNative: { library.setPlaying(false) }, spotify: spotify) }
             .sheet(isPresented: $showSettings) {
                 NavigationStack {

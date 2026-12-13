@@ -124,6 +124,7 @@ class MainActivity : ComponentActivity() {
         val remote = remember { RemoteLibrary.shared(applicationContext) }
         var showRemote by remember { mutableStateOf(false) }
         var showServices by remember { mutableStateOf(false) }
+        var showRadio by remember { mutableStateOf(false) }
         var showSettings by remember { mutableStateOf(false) }
         var showPresets by remember { mutableStateOf(false) }
         val presets = remember { io.github.tlno25.sonora.core.themePresets() }
@@ -527,6 +528,7 @@ class MainActivity : ComponentActivity() {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(stringResource(R.string.sonora_streaming_a951c), style = MaterialTheme.typography.titleLarge)
                             OutlinedButton(onClick = { showServices = true }, modifier = Modifier.fillMaxWidth()) { Text("YouTube / Spotify") }
+                            OutlinedButton(onClick = { showRadio = true }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.radio_stations)) }
                             OutlinedButton(onClick = { showRemote = true }, modifier = Modifier.fillMaxWidth()) { Text("Subsonic · Jellyfin · Plex") }
                         }
                     }
@@ -678,6 +680,17 @@ class MainActivity : ComponentActivity() {
             title = { Text(stringResource(R.string.sonora_clear_recent_playback_328b0)) }, text = { Text(stringResource(R.string.sonora_your_music_library_is_not_affected_8d1d8)) },
             confirmButton = { TextButton(onClick = { PlaybackPersistence.clearHistory(filesDir.absolutePath); confirmClearHistory = false }) { Text(stringResource(R.string.sonora_clear_83b12)) } },
             dismissButton = { TextButton(onClick = { confirmClearHistory = false }) { Text(stringResource(R.string.sonora_cancel_19766)) } })
+        if (showRadio) RadioStations(filesDir.absolutePath, onClose = { showRadio = false }, onPlay = { station ->
+            val id = "remote:radio:" + java.util.UUID.randomUUID()
+            RemotePlaybackRegistry.install(mapOf(id to RemotePlaybackRegistry.Source(Uri.parse(station.address))))
+            val item = MediaItem.Builder().setMediaId(id)
+                .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(station.name)
+                    .setArtist(getString(R.string.radio_stations)).build()).build()
+            player.setMediaItems(listOf(item), 0, 0L)
+            player.prepare()
+            player.play()
+            showRadio = false
+        })
         if (showServices) StreamingServices(lifecycleOwner = this@MainActivity, onClose = { showServices = false }, onOpenPlayer = { player.pause() })
         if (showSettings) AlertDialog(onDismissRequest = { showSettings = false }, title = { Text(stringResource(R.string.sonora_settings_74a88)) },
             text = {

@@ -137,4 +137,12 @@
   <string name="sonora_track_actions_609e9">楽曲の操作</string>
   <string name="sonora_liquid_glass_on_ios_26_and_later_0efff">iOS 26 以降では Liquid Glass を使用します。</string>
   <string name="sonora_results_219c4">検索結果</string>
+    <string name="radio_stations">インターネットラジオ</string>
+    <string name="radio_hint">ログイン情報や URL パラメータのない公開 HTTPS 音声ストリームを使用してください。</string>
+    <string name="radio_name">放送局名</string>
+    <string name="radio_add">放送局を追加</string>
+    <string name="radio_error">放送局を更新できませんでした。名前とストリームの URL を確認してください。</string>
+    <string name="radio_play">再生</string>
+    <string name="radio_delete">削除</string>
+    <string name="radio_close">完了</string>
 </resources>
