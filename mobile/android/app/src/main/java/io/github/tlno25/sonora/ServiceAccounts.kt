@@ -7,6 +7,12 @@ import android.os.Bundle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.browser.auth.AuthTabIntent
+import androidx.browser.customtabs.CustomTabsClient
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.testTag
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -33,7 +39,16 @@ import kotlinx.coroutines.withContext
 /** In-memory grants are separate from personal server credentials. */
 internal object ServiceAccounts {
     val sessions = mutableStateMapOf<PublicProvider, ServiceAccount>()
-    var pending: ServiceAuthorization? by mutableStateOf(null)
+    class Pending(val authorization: ServiceAuthorization, val clientId: String, val remember: Boolean) {
+        // OAuth state is not a credential; compare before handing the callback
+        // to the Rust one-time PKCE exchange.
+        fun accepts(uri: Uri): Boolean =
+            uri.scheme == "sonora-mobile" && uri.host == "account" && uri.path == "/spotify" &&
+                uri.getQueryParameters("state").singleOrNull()?.let { state ->
+                    state == Uri.parse(authorization.authorizationUrl()).getQueryParameter("state")
+                } == true
+    }
+    var pending: Pending? by mutableStateOf(null)
     var callback: String? by mutableStateOf(null)
 }
 
@@ -42,8 +57,7 @@ class AccountCallbackActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val url = intent.data
-        if (url?.scheme == "sonora-mobile" && url.host == "account" && url.path == "/spotify" &&
-            ServiceAccounts.pending != null) {
+        if (url != null && ServiceAccounts.pending?.accepts(url) == true) {
             ServiceAccounts.callback = url.toString()
         } else { finish(); return }
         // Return to the existing app task rather than creating a second workspace.
@@ -51,6 +65,15 @@ class AccountCallbackActivity : Activity() {
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
         finish()
     }
+}
+
+// The official browser owns the address bar, passwords and cookies. Never
+// inject JavaScript, imitate the provider login form or downgrade TLS.
+internal fun openProviderTab(activity: Activity, url: Uri, browserPackage: String? = null) {
+    require(url.scheme == "https")
+    val tab = CustomTabsIntent.Builder().setShowTitle(true).build()
+    if (browserPackage != null) tab.intent.setPackage(browserPackage)
+    tab.launchUrl(activity, url)
 }
 
 @Composable
@@ -75,6 +98,44 @@ internal fun ServiceAccountScreen(provider: PublicProvider, activity: Activity, 
     var next by remember { mutableStateOf<String?>(null) }
     var loaded by remember { mutableStateOf(false) }
     val google = remember(activity) { Identity.getAuthorizationClient(activity) }
+    val browserPackage = remember(activity) { CustomTabsClient.getPackageName(activity, null) }
+    val authSupported = remember(activity, browserPackage) {
+        browserPackage != null && runCatching { CustomTabsClient.isAuthTabSupported(activity, browserPackage) }.getOrDefault(false)
+    }
+    val cancelledText = stringResource(R.string.account_browser_cancelled)
+    val unavailableText = stringResource(R.string.account_browser_unavailable)
+    val authResultContract = remember { AuthTabIntent.AuthenticateUserResultContract() }
+    val authLauncher = rememberLauncherForActivityResult(authResultContract) { result ->
+        val pending = ServiceAccounts.pending
+        if (pending != null) {
+            val uri = result.resultUri
+            if (result.resultCode == AuthTabIntent.RESULT_OK && uri != null && pending.accepts(uri)) {
+                ServiceAccounts.callback = uri.toString()
+            } else {
+                ServiceAccounts.pending = null
+                ServiceAccounts.callback = null
+                message = cancelledText
+            }
+        }
+    }
+    fun cancelBrowser() {
+        ServiceAccounts.pending = null
+        ServiceAccounts.callback = null
+    }
+    fun closeAccount() {
+        if (provider == PublicProvider.SPOTIFY) cancelBrowser()
+        onClose()
+    }
+    // Older browsers return via the manifest callback. A closed tab can be
+    // cancelled explicitly; stale pending exchanges are also expired.
+    LaunchedEffect(ServiceAccounts.pending) {
+        val pending = ServiceAccounts.pending ?: return@LaunchedEffect
+        delay(600_000)
+        if (ServiceAccounts.pending === pending) {
+            cancelBrowser()
+            message = cancelledText
+        }
+    }
 
     fun run(action: suspend () -> Unit) {
         if (busy) return
@@ -170,9 +231,11 @@ internal fun ServiceAccountScreen(provider: PublicProvider, activity: Activity, 
         val auth = ServiceAccounts.pending ?: return@LaunchedEffect
         ServiceAccounts.callback = null; ServiceAccounts.pending = null
         run {
-            val account = withContext(Dispatchers.IO) { auth.finish(callback) }
+            val account = withContext(Dispatchers.IO) { auth.authorization.finish(callback) }
             connected(account)
-            saveSpotify(account, client.trim())
+            rememberAccount = auth.remember
+            client = auth.clientId
+            saveSpotify(account, auth.clientId)
         }
     }
     fun browse(type: AccountBrowse, collection: ServiceLink? = null, append: Boolean = false) {
@@ -190,12 +253,12 @@ internal fun ServiceAccountScreen(provider: PublicProvider, activity: Activity, 
             }
         }
     }
-    Dialog(onDismissRequest = { if (!busy) onClose() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = { if (!busy) closeAccount() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(if (provider == PublicProvider.YOUTUBE) "YouTube Music" else "Spotify", style = MaterialTheme.typography.titleLarge)
-                    TextButton(enabled = !busy, onClick = onClose) { Text("Done") }
+                    TextButton(enabled = !busy, onClick = ::closeAccount) { Text("Done") }
                 }
                 if (session == null) {
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -207,7 +270,13 @@ internal fun ServiceAccountScreen(provider: PublicProvider, activity: Activity, 
                     }
                     if (provider == PublicProvider.YOUTUBE) {
                         Button(enabled = !busy, onClick = ::signInGoogle, modifier = Modifier.fillMaxWidth()) { Text("Sign in with Google") }
-                        Text("Google sign-in uses the official YouTube Data API. A registered Android OAuth client and enabled API are required.", style = MaterialTheme.typography.bodySmall)
+                        Text(stringResource(R.string.account_google_android_hint), style = MaterialTheme.typography.bodySmall)
+                        OutlinedButton(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
+                            try {
+                                openProviderTab(activity, Uri.parse("https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F"), browserPackage)
+                            } catch (_: Exception) { message = unavailableText }
+                        }) { Text(stringResource(R.string.account_open_google_page)) }
+                        Text(stringResource(R.string.account_website_only), style = MaterialTheme.typography.bodySmall)
                         HorizontalDivider()
                         Text("YouTube Music Cookie", style = MaterialTheme.typography.titleMedium)
                         Text("Paste a Cookie header from your own signed-in YouTube Music session. It is kept in memory unless you opt in to encrypted storage. Never share it with anyone.", style = MaterialTheme.typography.bodySmall)
@@ -239,14 +308,27 @@ internal fun ServiceAccountScreen(provider: PublicProvider, activity: Activity, 
                             run {
                                 val auth = withContext(Dispatchers.IO) { beginServiceAuthorization(provider, client.trim()) }
                                 clientPrefs.edit().putString("clientId", client.trim()).apply()
-                                ServiceAccounts.pending = auth
-                                try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(auth.authorizationUrl()))) }
-                                catch (e: Exception) { ServiceAccounts.pending = null; throw e }
+                                ServiceAccounts.pending = ServiceAccounts.Pending(auth, client.trim(), rememberAccount)
+                                try {
+                                    val url = Uri.parse(auth.authorizationUrl())
+                                    if (authSupported && browserPackage != null) {
+                                        val tab = AuthTabIntent.Builder().build()
+                                        tab.intent.setPackage(browserPackage)
+                                        tab.launch(authLauncher, url, auth.callbackScheme())
+                                    } else {
+                                        openProviderTab(activity, url, browserPackage)
+                                    }
+                                } catch (_: Exception) {
+                                    cancelBrowser()
+                                    message = unavailableText
+                                }
                             }
-                        }) { Text("Sign in to Spotify") }
-                        if (ServiceAccounts.pending != null) TextButton(onClick = {
-                            ServiceAccounts.pending = null; ServiceAccounts.callback = null
-                        }) { Text("Cancel sign-in") }
+                        }, modifier = Modifier.fillMaxWidth().testTag("spotify-browser-sign-in")) { Text(stringResource(R.string.account_sign_in_browser)) }
+                        Text(stringResource(R.string.account_browser_privacy), style = MaterialTheme.typography.bodySmall)
+                        if (ServiceAccounts.pending != null) {
+                            Text(stringResource(R.string.account_browser_waiting), style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = ::cancelBrowser) { Text(stringResource(R.string.account_cancel_sign_in)) }
+                        }
                     }
                     }
                 } else {

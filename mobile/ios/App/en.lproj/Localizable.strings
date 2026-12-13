@@ -143,3 +143,10 @@
 "Could not update radio stations. Check the name and stream address." = "Could not update radio stations. Check the name and stream address.";
 
 "Icon pack" = "Icon pack";
+
+"Open Google sign-in page" = "Open Google sign-in page";
+"Website sign-in only. Return here and authorize Google access to connect your library. Browser cookies are not imported." = "Website sign-in only. Return here and authorize Google access to connect your library. Browser cookies are not imported.";
+"Sign in using browser" = "Sign in using browser";
+"The official browser displays the provider’s login page. Sonora cannot read your browser passwords or cookies." = "The official browser displays the provider’s login page. Sonora cannot read your browser passwords or cookies.";
+"Sign-in was cancelled or expired. Try again." = "Sign-in was cancelled or expired. Try again.";
+"Use an iOS OAuth client registered for this app and enable YouTube Data API. Google sign-in opens a secure authentication sheet." = "Use an iOS OAuth client registered for this app and enable YouTube Data API. Google sign-in opens a secure authentication sheet.";

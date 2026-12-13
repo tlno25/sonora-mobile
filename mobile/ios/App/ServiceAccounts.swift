@@ -1,5 +1,6 @@
 import SwiftUI
 import AuthenticationServices
+import SafariServices
 import UIKit
 
 @MainActor
@@ -11,13 +12,20 @@ final class ServiceAccountsModel: ObservableObject {
 @MainActor
 private final class AccountBrowser: NSObject, ObservableObject, ASWebAuthenticationPresentationContextProviding {
     private var browser: ASWebAuthenticationSession?
+    private var generation = UUID()
     func start(_ authorization: ServiceAuthorization, completion: @escaping (Result<String, Error>) -> Void) {
-        guard let url = URL(string: authorization.authorizationUrl()) else {
+        guard browser == nil,
+              let url = URL(string: authorization.authorizationUrl()), url.scheme == "https",
+              ["accounts.google.com", "accounts.spotify.com"].contains(url.host ?? "") else {
             completion(.failure(URLError(.badURL))); return
         }
+        let id = UUID()
+        generation = id
         let session = ASWebAuthenticationSession(url: url, callbackURLScheme: authorization.callbackScheme()) { [weak self] url, error in
             Task { @MainActor in
-                self?.browser = nil
+                guard let self, self.generation == id else { return }
+                self.browser = nil
+                self.generation = UUID()
                 if let url { completion(.success(url.absoluteString)) }
                 else { completion(.failure(error ?? URLError(.cancelled))) }
             }
@@ -25,13 +33,43 @@ private final class AccountBrowser: NSObject, ObservableObject, ASWebAuthenticat
         session.presentationContextProvider = self
         session.prefersEphemeralWebBrowserSession = false
         browser = session
-        if !session.start() { browser = nil; completion(.failure(URLError(.cannotConnectToHost))) }
+        if !session.start() {
+            generation = UUID()
+            browser = nil
+            completion(.failure(URLError(.cannotConnectToHost)))
+        }
     }
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows).first(where: \.isKeyWindow) ?? ASPresentationAnchor()
     }
-    func cancel() { browser?.cancel(); browser = nil }
+    func cancel() {
+        generation = UUID()
+        browser?.cancel()
+        browser = nil
+    }
+}
+
+/// Provider website sign-in is deliberately separate from library authorization.
+/// Safari owns the web session; Sonora cannot inspect its password or cookie store.
+private struct ProviderSignInPage: UIViewControllerRepresentable {
+    let url: URL
+    @Binding var isPresented: Bool
+    final class Coordinator: NSObject, SFSafariViewControllerDelegate {
+        let presented: Binding<Bool>
+        init(_ presented: Binding<Bool>) { self.presented = presented }
+        func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
+            presented.wrappedValue = false
+        }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator($isPresented) }
+    func makeUIViewController(context: Context) -> SFSafariViewController {
+        let controller = SFSafariViewController(url: url)
+        controller.dismissButtonStyle = .done
+        controller.delegate = context.coordinator
+        return controller
+    }
+    func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
 }
 
 struct ServiceAccountView: View {
@@ -55,6 +93,7 @@ struct ServiceAccountView: View {
     @State private var next: String?
     @State private var loaded = false
     @State private var selected: ServiceLink?
+    @State private var showGooglePage = false
     private var session: ServiceAccount? { accounts.sessions[provider] }
     private var title: String { provider == .youtube ? "YouTube Music" : "Spotify" }
     private var slot: String { provider == .youtube ? "streaming_youtube" : "streaming_spotify" }
@@ -120,7 +159,12 @@ struct ServiceAccountView: View {
                     Toggle("Remember account on this device", isOn: $rememberAccount).disabled(busy)
                     Button("Sign in with Google") { Task { await signIn(googleClient) } }
                         .disabled(busy || googleClient.isEmpty)
-                    Text("Use an iOS OAuth client registered for this app and enable YouTube Data API. Google sign-in opens the system browser.")
+                        .accessibilityIdentifier("google-browser-sign-in")
+                    Text("Use an iOS OAuth client registered for this app and enable YouTube Data API. Google sign-in opens a secure authentication sheet.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button("Open Google sign-in page") { showGooglePage = true }
+                        .disabled(busy).accessibilityIdentifier("google-website-sign-in")
+                    Text("Website sign-in only. Return here and authorize Google access to connect your library. Browser cookies are not imported.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("YouTube Music Cookie") {
@@ -135,7 +179,10 @@ struct ServiceAccountView: View {
                     TextField("Spotify Client ID", text: $spotifyClient)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                     Toggle("Remember account on this device", isOn: $rememberAccount).disabled(busy)
-                    Button("Sign in to Spotify") { Task { await signIn(spotifyClient) } }.disabled(busy || spotifyClient.count != 32)
+                    Button("Sign in using browser") { Task { await signIn(spotifyClient) } }.disabled(busy || spotifyClient.count != 32)
+                        .accessibilityIdentifier("spotify-browser-sign-in")
+                    Text("The official browser displays the provider’s login page. Sonora cannot read your browser passwords or cookies.")
+                        .font(.caption).foregroundStyle(.secondary)
                     Text("Register sonora-mobile://account/spotify for library authorization and sonora-mobile://spotify-callback for App Remote playback.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -149,7 +196,16 @@ struct ServiceAccountView: View {
                 StreamingServices(pauseNative: pauseNative, spotify: spotify, initialLink: selected)
             }
         }
-        .onDisappear { if busy { browser.cancel() } }
+        .sheet(isPresented: $showGooglePage) {
+            if let url = URL(string: "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F") {
+                ProviderSignInPage(url: url, isPresented: $showGooglePage).ignoresSafeArea()
+            }
+        }
+        .onDisappear {
+            // Ignore stale callbacks after navigation away, including a cancelled
+            // sheet that returns after a subsequent authorization starts.
+            if busy { browser.cancel(); busy = false }
+        }
         .task {
             do {
                 let path = slot
@@ -244,6 +300,8 @@ struct ServiceAccountView: View {
                         let account = try await Task.detached { try authorization.finish(callback: callback) }.value
                         connected(account)
                         await persistOAuth(account, client: client.trimmingCharacters(in: .whitespacesAndNewlines))
+                    } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
+                        failure = String(localized: "Sign-in was cancelled or expired. Try again.")
                     } catch { failure = "Could not sign in. Check the registered client, authorization and API settings." }
                 }
             }

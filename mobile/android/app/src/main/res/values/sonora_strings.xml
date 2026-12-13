@@ -146,4 +146,13 @@
     <string name="radio_delete">Delete</string>
     <string name="radio_close">Done</string>
     <string name="sonora_icon_pack">Icon pack</string>
+    <string name="account_browser_cancelled">Sign-in was cancelled or expired. Try again.</string>
+    <string name="account_browser_unavailable">No compatible browser could open the sign-in page.</string>
+    <string name="account_google_android_hint">Use Google’s account selector to authorize read-only YouTube access. A registered Android OAuth client and enabled API are required.</string>
+    <string name="account_open_google_page">Open Google sign-in page</string>
+    <string name="account_website_only">Website sign-in only. Return here and authorize Google access to connect your library. Browser cookies are not imported.</string>
+    <string name="account_sign_in_browser">Sign in using browser</string>
+    <string name="account_browser_privacy">The official browser displays the provider’s login page. Sonora cannot read your browser passwords or cookies.</string>
+    <string name="account_browser_waiting">Waiting for browser authorization. Complete sign-in, or cancel to try again.</string>
+    <string name="account_cancel_sign_in">Cancel sign-in</string>
 </resources>

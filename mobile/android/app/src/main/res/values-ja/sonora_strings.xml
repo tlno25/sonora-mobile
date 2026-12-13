@@ -146,4 +146,13 @@
     <string name="radio_delete">削除</string>
     <string name="radio_close">完了</string>
     <string name="sonora_icon_pack">アイコンパック</string>
+    <string name="account_browser_cancelled">ログインがキャンセルされたか、有効期限が切れました。もう一度お試しください。</string>
+    <string name="account_browser_unavailable">ログイン画面を開けるブラウザが見つかりませんでした。</string>
+    <string name="account_google_android_hint">Google のアカウント選択画面で YouTube の読み取りアクセスを許可します。Android 用 OAuth クライアントの登録と API の有効化が必要です。</string>
+    <string name="account_open_google_page">Google ログインページを開く</string>
+    <string name="account_website_only">Web サイトへのログイン専用です。ライブラリを接続するには、この画面に戻って Google のアクセス許可を行ってください。Cookie は自動取得しません。</string>
+    <string name="account_sign_in_browser">ブラウザでログイン</string>
+    <string name="account_browser_privacy">公式ブラウザがサービスのログイン画面を表示します。Sonora はブラウザのパスワードや Cookie を読み取りません。</string>
+    <string name="account_browser_waiting">ブラウザの認証を待っています。ログインを完了するか、キャンセルしてやり直してください。</string>
+    <string name="account_cancel_sign_in">ログインをキャンセル</string>
 </resources>

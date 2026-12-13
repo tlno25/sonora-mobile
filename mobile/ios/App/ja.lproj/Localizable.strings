@@ -143,3 +143,10 @@
 "Could not update radio stations. Check the name and stream address." = "放送局を更新できませんでした。名前とストリームの URL を確認してください。";
 
 "Icon pack" = "アイコンパック";
+
+"Open Google sign-in page" = "Google ログインページを開く";
+"Website sign-in only. Return here and authorize Google access to connect your library. Browser cookies are not imported." = "Web サイトへのログイン専用です。ライブラリを接続するには、この画面に戻って Google のアクセス許可を行ってください。Cookie は自動取得しません。";
+"Sign in using browser" = "ブラウザでログイン";
+"The official browser displays the provider’s login page. Sonora cannot read your browser passwords or cookies." = "公式ブラウザがサービスのログイン画面を表示します。Sonora はブラウザのパスワードや Cookie を読み取りません。";
+"Sign-in was cancelled or expired. Try again." = "ログインがキャンセルされたか、有効期限が切れました。もう一度お試しください。";
+"Use an iOS OAuth client registered for this app and enable YouTube Data API. Google sign-in opens a secure authentication sheet." = "このアプリに登録された iOS 用 OAuth クライアントを使用し、YouTube Data API を有効にしてください。Google のログインは安全な認証画面で行います。";

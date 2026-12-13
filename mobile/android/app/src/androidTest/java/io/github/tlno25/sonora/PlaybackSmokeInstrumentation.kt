@@ -94,6 +94,13 @@ class PlaybackSmokeInstrumentation {
         val auth = io.github.tlno25.sonora.core.beginServiceAuthorization(
             io.github.tlno25.sonora.core.PublicProvider.SPOTIFY, "a".repeat(32))
         check(auth.callbackScheme() == "sonora-mobile")
+        val pending = ServiceAccounts.Pending(auth, "a".repeat(32), false)
+        val state = checkNotNull(android.net.Uri.parse(auth.authorizationUrl()).getQueryParameter("state"))
+        val valid = android.net.Uri.parse("sonora-mobile://account/spotify?code=fake&state=$state")
+        check(pending.accepts(valid))
+        check(!pending.accepts(android.net.Uri.parse("sonora-mobile://account/spotify?state=wrong&code=fake")))
+        check(!pending.accepts(android.net.Uri.parse("sonora-mobile://account/other?state=$state&code=fake")))
+        check(!pending.accepts(android.net.Uri.parse("sonora-mobile://account/spotify?state=$state&state=$state&code=fake")))
         check(android.net.Uri.parse(auth.authorizationUrl()).getQueryParameter("code_challenge_method") == "S256")
         check(runCatching { auth.finish("sonora-mobile://account/spotify?state=wrong&code=fake") }.isFailure)
         check(runCatching { io.github.tlno25.sonora.core.connectYoutubeCookie("PREF=fake",0u) }.isFailure)
