@@ -3,6 +3,7 @@
 //! are session-only and must never be persisted or printed.
 use crate::{CoreError, subsonic::{self, RemoteTrack, SubsonicSession}, track_details::{TrackDetails, LyricLine, MAX_ARTWORK, MAX_LYRICS, parse_lrc}};
 use serde_json::Value;
+use crate::server_browse::{self as browse, BrowseKind, RemoteCollection, RemotePage, PAGE};
 use std::sync::{Arc, Mutex};
 use std::collections::HashMap;
 use url::Url;
@@ -120,6 +121,135 @@ impl HttpServer {
         *self.parts.lock().unwrap_or_else(|e| e.into_inner()) = parts;
         Ok(tracks)
     }
+    async fn jelly_browse(&self, kind: BrowseKind, parent: Option<RemoteCollection>, offset: u32) -> Result<RemotePage,CoreError> {
+        let offset = browse::valid_offset(offset)?;
+        let start = offset.to_string();
+        let limit = PAGE.to_string();
+        let mut query = vec![("userId", self.user.as_str()), ("StartIndex",&start), ("Limit",&limit)];
+        let mut path = vec!["Items"];
+        let effective = match parent.as_ref() {
+            Some(p) if !id_valid(&p.id) => return Err(browse::invalid()),
+            Some(p) if p.kind == BrowseKind::Artists => {
+                query.push(("AlbumArtistIds", &p.id));
+                BrowseKind::Albums
+            }
+            Some(p) if p.kind == BrowseKind::Albums => {
+                query.push(("ParentId",&p.id));
+                BrowseKind::Songs
+            }
+            Some(p) if p.kind == BrowseKind::Playlists => {
+                path = vec!["Playlists",&p.id,"Items"];
+                BrowseKind::Songs
+            }
+            Some(_) => return Err(browse::invalid()),
+            None => kind,
+        };
+        if path == ["Items"] {
+            if parent.is_none() && effective == BrowseKind::Artists { path = vec!["Artists","AlbumArtists"]; }
+            else {
+                let media = match effective {
+                    BrowseKind::Albums => "MusicAlbum", BrowseKind::Artists => "MusicArtist",
+                    BrowseKind::Playlists => "Playlist", _ => "Audio",
+                };
+                query.push(("IncludeItemTypes",media));
+            }
+            query.push(("Recursive","true"));
+            query.push(("SortBy",if parent.as_ref().is_some_and(|p| p.kind==BrowseKind::Albums) {"ParentIndexNumber,IndexNumber,SortName"} else {"SortName"}));
+            if effective == BrowseKind::Favorites { query.push(("Filters","IsFavorite")); }
+        }
+        let result = json(self.jelly_query(&path,&query)?).await?;
+        let rows = array(&result,"Items");
+        let next = match result["TotalRecordCount"].as_u64() {
+            Some(total) if total <= (offset+rows.len()) as u64 => None,
+            _ => browse::next(offset,rows.len()),
+        };
+        if matches!(effective,BrowseKind::Songs|BrowseKind::Favorites) {
+            Ok(RemotePage::tracks(rows.iter().take(PAGE).filter_map(jelly_track).collect(),next))
+        } else {
+            Ok(RemotePage::collections(rows.iter().take(PAGE).filter_map(|item| collection(item,effective,false)).collect(),next))
+        }
+    }
+
+    async fn plex_browse(&self, kind: BrowseKind, parent: Option<RemoteCollection>, cursor: u32) -> Result<RemotePage,CoreError> {
+        let limit = PAGE.to_string();
+        // For roots traversing multiple music libraries, high bits encode the
+        // section index; low bits encode the offset in that section.
+        let (section,offset) = if parent.is_none() && kind != BrowseKind::Playlists {
+            ((cursor >> 24) as usize, (cursor & 0xffffff) as usize)
+        } else { (0,browse::valid_offset(cursor)?) };
+        if section >= 16 || offset > 1_000_000 { return Err(browse::invalid()); }
+        let effective = match parent.as_ref() {
+            Some(p) if !id_valid(&p.id) => return Err(browse::invalid()),
+            Some(p) if p.kind==BrowseKind::Artists => BrowseKind::Albums,
+            Some(p) if matches!(p.kind,BrowseKind::Albums|BrowseKind::Playlists) => BrowseKind::Songs,
+            Some(_) => return Err(browse::invalid()),
+            None => kind,
+        };
+        let mut paths: Vec<Vec<String>> = Vec::new();
+        if let Some(p) = parent.as_ref() {
+            paths.push(if p.kind==BrowseKind::Playlists {
+                vec!["playlists".into(),p.id.clone(),"items".into()]
+            } else { vec!["library".into(),"metadata".into(),p.id.clone(),"children".into()] });
+        } else if kind==BrowseKind::Playlists {
+            paths.push(vec!["playlists".into()]);
+        } else {
+            let sections = json(self.plex(&["library","sections"])?).await?;
+            for item in array(&sections["MediaContainer"],"Directory").iter().filter(|s|s["type"]=="artist").take(16) {
+                let key = text(item,"key");
+                if id_valid(&key) { paths.push(vec!["library".into(),"sections".into(),key,"all".into()]); }
+            }
+        }
+        let multi = parent.is_none() && kind != BrowseKind::Playlists;
+        for (index,path) in paths.iter().enumerate().skip(section) {
+            let offset = if index==section {offset}else{0};
+            let start = offset.to_string();
+            let mut query = vec![("X-Plex-Container-Start",start.as_str()),("X-Plex-Container-Size",limit.as_str())];
+            if multi {
+                query.push(("type",match effective { BrowseKind::Albums=>"9",BrowseKind::Artists=>"8",_=>"10" }));
+                if kind==BrowseKind::Favorites { query.push(("userRating","10")); }
+            } else if kind==BrowseKind::Playlists && parent.is_none() { query.push(("playlistType","audio")); }
+            let path:Vec<_> = path.iter().map(String::as_str).collect();
+            let result = json(self.plex_query(&path,&query)?).await?;
+            let container = &result["MediaContainer"];
+            let rows = array(container,"Metadata");
+            if rows.is_empty() { continue; }
+            let more = match container["totalSize"].as_u64() {
+                Some(total) => total > (offset + rows.len()) as u64,
+                None => rows.len() >= PAGE,
+            };
+            let next = if more && offset+PAGE <= 1_000_000 {
+                Some(((index as u32)<<24) | ((offset+PAGE) as u32))
+            } else if multi && index+1 < paths.len() { Some(((index+1) as u32)<<24) }
+            else { None };
+            if matches!(effective,BrowseKind::Songs|BrowseKind::Favorites) {
+                let mut parts = self.parts.lock().unwrap_or_else(|e| e.into_inner());
+                parts.clear();
+                let tracks = rows.iter().take(PAGE).filter_map(|item| {
+                    let track = plex_track(item)?;
+                    if let Some(key) = part_key(item) { parts.insert(track.id.clone(),key.to_owned()); }
+                    Some(track)
+                }).collect();
+                return Ok(RemotePage::tracks(tracks,next));
+            }
+            return Ok(RemotePage::collections(rows.iter().take(PAGE).filter_map(|item|collection(item,effective,true)).collect(),next));
+        }
+        Ok(RemotePage::tracks(vec![],None))
+    }
+    async fn set_favorite(&self, id:&str, saved:bool, plex:bool) -> Result<(),CoreError> {
+        if !id_valid(id) { return Err(browse::invalid()); }
+        let request = if plex {
+            let mut url=endpoint(&self.base,&[":","rate"])?;
+            url.query_pairs_mut().extend_pairs([("key",id),("identifier","com.plexapp.plugins.library"),("rating",if saved {"10"}else{"-1"})]);
+            self.http.put(url).header("X-Plex-Token",&self.token).header("X-Plex-Client-Identifier",&self.device)
+        } else {
+            let mut url=endpoint(&self.base,&["UserFavoriteItems",id])?;
+            url.query_pairs_mut().append_pair("userId",&self.user);
+            self.http.request(if saved {reqwest::Method::POST}else{reqwest::Method::DELETE},url).header("Authorization",self.jelly_header())
+        };
+        request.send().await.map_err(|_|fail("Could not update server favorite."))?
+            .error_for_status().map_err(|_|fail("Server rejected the favorite change."))?;
+        Ok(())
+    }
     fn jelly_stream(&self, id: &str) -> Result<String, CoreError> {
         if !id_valid(id) { return Err(fail("Invalid track.")); }
         let mut url = endpoint(&self.base, &["Audio",id,"stream.mp3"])?;
@@ -197,7 +327,23 @@ fn plex_part(key: &str) -> Option<Vec<&str>> {
     Some(parts)
 }
 
+fn collection(item:&Value, kind:BrowseKind, plex:bool)->Option<RemoteCollection> {
+    let expected = match (plex,kind) {
+        (true,BrowseKind::Albums)=>"album", (true,BrowseKind::Artists)=>"artist",
+        (true,BrowseKind::Playlists)=>"playlist",
+        (false,BrowseKind::Albums)=>"MusicAlbum", (false,BrowseKind::Artists)=>"MusicArtist",
+        (false,BrowseKind::Playlists)=>"Playlist", _=>return None,
+    };
+    if item[if plex {"type"}else{"Type"}].as_str().is_some_and(|actual|actual!=expected) { return None; }
+    let id = text(item,if plex {"ratingKey"}else{"Id"});
+    if !id_valid(&id) { return None; }
+    let title = text(item,if plex {"title"}else{"Name"});
+    let subtitle = if kind==BrowseKind::Albums {text(item,if plex {"parentTitle"}else{"AlbumArtist"})}else{String::new()};
+    Some(RemoteCollection {id,title,subtitle,kind})
+}
+
 fn jelly_track(value: &Value) -> Option<RemoteTrack> {
+    if !matches!(value["Type"].as_str(), None | Some("Audio")) { return None; }
     let id = text(value,"Id");
     if !id_valid(&id) { return None; }
     let artist = array(value,"Artists").iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
@@ -255,6 +401,20 @@ impl ServerSession {
             Backend::Subsonic(s) => s.search(query.into()),
             Backend::Jellyfin(s) => subsonic::runtime()?.block_on(s.jelly_search(query)),
             Backend::Plex(s) => subsonic::runtime()?.block_on(s.plex_search(query)),
+        }
+    }
+    pub fn browse_library(&self, kind: BrowseKind, parent: Option<RemoteCollection>, cursor: u32) -> Result<RemotePage, CoreError> {
+        match &self.backend {
+            Backend::Subsonic(s) => s.browse(kind,parent,cursor),
+            Backend::Jellyfin(s) => subsonic::runtime()?.block_on(s.jelly_browse(kind,parent,cursor)),
+            Backend::Plex(s) => subsonic::runtime()?.block_on(s.plex_browse(kind,parent,cursor)),
+        }
+    }
+    pub fn set_track_favorite(&self, id: String, saved: bool) -> Result<(),CoreError> {
+        match &self.backend {
+            Backend::Subsonic(s) => s.favorite(&id,saved),
+            Backend::Jellyfin(s) => subsonic::runtime()?.block_on(s.set_favorite(&id,saved,false)),
+            Backend::Plex(s) => subsonic::runtime()?.block_on(s.set_favorite(&id,saved,true)),
         }
     }
     pub fn stream_url(&self, id: String) -> Result<String, CoreError> {
@@ -325,5 +485,80 @@ mod tests {
             assert_eq!(url.path(),"/server/library/parts/123/456/file.flac");
             assert_eq!(url.query_pairs().find(|(k,_)| k=="X-Plex-Token").unwrap().1,"example-token");
         });
+    }
+
+    #[test]
+    fn browse_maps_collection_types_and_rejects_non_audio() {
+        let album = collection(&serde_json::json!({"Id":"a1","Name":"Album","AlbumArtist":"Artist","Type":"MusicAlbum"}), BrowseKind::Albums,false).unwrap();
+        assert_eq!(album.title,"Album");
+        assert_eq!(album.subtitle,"Artist");
+        assert!(collection(&serde_json::json!({"Id":"a1","Name":"Movie","Type":"Movie"}), BrowseKind::Albums,false).is_none());
+        let artist = collection(&serde_json::json!({"ratingKey":123,"title":"Artist","type":"artist"}), BrowseKind::Artists,true).unwrap();
+        assert_eq!(artist.id,"123");
+        assert!(jelly_track(&serde_json::json!({"Id":"movie","Type":"Movie"})).is_none());
+        assert!(collection(&serde_json::json!({"ratingKey":"../other","title":"Bad"}), BrowseKind::Albums,true).is_none());
+    }
+
+    #[test]
+    fn jellyfin_browse_and_favorite_request_contract() {
+        use std::io::{BufRead,BufReader,Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr=listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let server=std::thread::spawn(move || {
+            for (method,path,params,body) in [
+                ("GET","/Items",vec![("IncludeItemTypes","MusicAlbum"),("StartIndex","0"),("Limit","50")],
+                    r#"{"Items":[{"Id":"album1","Name":"Album","Type":"MusicAlbum","AlbumArtist":"Artist"}],"TotalRecordCount":1}"#),
+                ("GET","/Items",vec![("ParentId","album1"),("IncludeItemTypes","Audio")],
+                    r#"{"Items":[{"Id":"song1","Name":"Song","Type":"Audio","Artists":["Artist"],"Album":"Album","RunTimeTicks":10000000}],"TotalRecordCount":1}"#),
+                ("POST","/UserFavoriteItems/song1",vec![("userId","user")], "{}"),
+                ("DELETE","/UserFavoriteItems/song1",vec![("userId","user")], "{}"),
+            ] {
+                let began=std::time::Instant::now();
+                let mut socket=loop {
+                    match listener.accept() {
+                        Ok((socket,_))=>break socket,
+                        Err(e) if e.kind()==std::io::ErrorKind::WouldBlock && began.elapsed()<Duration::from_secs(5)=>std::thread::sleep(Duration::from_millis(10)),
+                        Err(e)=>panic!("fixture: {e}"),
+                    }
+                };
+                socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut reader=BufReader::new(&mut socket);
+                let mut line=String::new();
+                reader.read_line(&mut line).unwrap();
+                let fields:Vec<_>=line.split_whitespace().collect();
+                assert_eq!(fields[0],method);
+                let url=Url::parse(&format!("http://localhost{}",fields[1])).unwrap();
+                assert_eq!(url.path(),path);
+                let query:HashMap<_,_>=url.query_pairs().into_owned().collect();
+                for (key,value) in params {assert_eq!(query.get(key).map(String::as_str),Some(value));}
+                assert!(!url.as_str().contains("test-secret"));
+                let mut authorized=false;
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap()==0 || line=="\r\n" {break;}
+                    if line.to_ascii_lowercase().starts_with("authorization:") {authorized=line.contains("test-secret");}
+                }
+                assert!(authorized);
+                drop(reader);
+                write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+            }
+        });
+        subsonic::runtime().unwrap().block_on(async {
+            let client=HttpServer {base:format!("http://{addr}"),
+                http:reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap(),
+                token:"test-secret".into(),user:"user".into(),device:"device".into(),parts:Mutex::new(HashMap::new())};
+            let albums=client.jelly_browse(BrowseKind::Albums,None,0).await.unwrap();
+            assert_eq!(albums.collections.len(),1);
+            assert!(albums.next.is_none());
+            let tracks=client.jelly_browse(BrowseKind::Albums,Some(albums.collections[0].clone()),0).await.unwrap();
+            assert_eq!(tracks.tracks[0].id,"song1");
+            assert_eq!(tracks.tracks[0].duration_ms,1000);
+            client.set_favorite("song1",true,false).await.unwrap();
+            client.set_favorite("song1",false,false).await.unwrap();
+        });
+        server.join().unwrap();
     }
 }

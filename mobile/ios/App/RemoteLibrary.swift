@@ -20,6 +20,13 @@ final class RemoteLibrary: ObservableObject {
     @Published private(set) var credentialStoreAvailable = true
     @Published private(set) var session: ServerSession?
     @Published private(set) var tracks: [RemoteTrack] = []
+    @Published private(set) var collections: [RemoteCollection] = []
+    @Published private(set) var browseKind: BrowseKind?
+    @Published private(set) var parents: [RemoteCollection] = []
+    @Published private(set) var nextCursor: UInt32?
+    @Published private var cursors: [UInt32] = [0]
+    var hasPreviousPage: Bool { cursors.count > 1 }
+    var pageNumber: Int { cursors.count }
     @Published private(set) var busy = false
     @Published var failure: String?
 
@@ -97,8 +104,62 @@ final class RemoteLibrary: ObservableObject {
         defer { busy = false }
         let text = query
         do {
-            tracks = try await Task.detached { try session.search(query: text) }.value
+            let result = try await Task.detached { try session.search(query: text) }.value
+            resetBrowse()
+            tracks = result
         } catch { failure = "Search failed. Check your server connection." }
+    }
+
+    private func resetBrowse() {
+        collections = []
+        browseKind = nil
+        parents = []
+        nextCursor = nil
+        cursors = [0]
+    }
+
+    private func loadPage(_ kind: BrowseKind, path: [RemoteCollection], pages: [UInt32]) async {
+        guard let session, !busy, let cursor = pages.last else { return }
+        busy = true
+        failure = nil
+        defer { busy = false }
+        do {
+            let parent = path.last
+            let page = try await Task.detached { try session.browseLibrary(kind: kind, parent: parent, cursor: cursor) }.value
+            collections = page.collections
+            tracks = page.tracks
+            browseKind = kind
+            parents = path
+            cursors = pages
+            nextCursor = page.next
+        } catch { failure = "Could not load the server library." }
+    }
+    func browse(_ kind: BrowseKind) async { await loadPage(kind, path: [], pages: [0]) }
+    func open(_ collection: RemoteCollection) async {
+        guard let kind = browseKind else { return }
+        await loadPage(kind, path: parents + [collection], pages: [0])
+    }
+    func back() async {
+        guard let kind = browseKind, !parents.isEmpty else { return }
+        await loadPage(kind, path: Array(parents.dropLast()), pages: [0])
+    }
+    func nextPage() async {
+        guard let kind = browseKind, let nextCursor, !cursors.contains(nextCursor) else { return }
+        await loadPage(kind, path: parents, pages: cursors + [nextCursor])
+    }
+    func previousPage() async {
+        guard let kind = browseKind, hasPreviousPage else { return }
+        await loadPage(kind, path: parents, pages: Array(cursors.dropLast()))
+    }
+    func favorite(_ track: RemoteTrack, saved: Bool) async {
+        guard let session, !busy else { return }
+        busy = true
+        failure = nil
+        defer { busy = false }
+        do {
+            try await Task.detached { try session.setTrackFavorite(id: track.id, saved: saved) }.value
+            if !saved && browseKind == .favorites { tracks.removeAll { $0.id == track.id } }
+        } catch { failure = "Could not update server favorite." }
     }
 
     func prepare() async -> [PlaybackEntry]? {
@@ -126,6 +187,7 @@ final class RemoteLibrary: ObservableObject {
     func disconnect() {
         guard !busy else { return }
         session = nil
+        resetBrowse()
         tracks = []
         password = ""
         failure = nil
@@ -136,6 +198,16 @@ struct RemoteLibraryView: View {
     @ObservedObject var model: RemoteLibrary
     @ObservedObject var library: Library
     @Environment(\.dismiss) private var dismiss
+
+    private func label(_ kind: BrowseKind) -> String {
+        switch kind {
+        case .songs: return "Songs"
+        case .albums: return "Albums"
+        case .artists: return "Artists"
+        case .playlists: return "Playlists"
+        case .favorites: return "Favorites"
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -172,6 +244,45 @@ struct RemoteLibraryView: View {
                         Button("Search") { Task { await model.search() } }
                             .disabled(model.busy || model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
+                    Section("Browse library") {
+                        ScrollView(.horizontal) {
+                            HStack {
+                                ForEach([BrowseKind.songs,.albums,.artists,.playlists,.favorites], id: \.self) { kind in
+                                    Button(label(kind)) { Task { await model.browse(kind) } }
+                                        .buttonStyle(.bordered)
+                                        .tint(model.browseKind == kind ? .accentColor : .secondary)
+                                        .disabled(model.busy)
+                                }
+                            }
+                        }.scrollIndicators(.hidden)
+                        if let parent = model.parents.last {
+                            Button { Task { await model.back() } } label: { Label(parent.title, systemImage: "chevron.left") }.disabled(model.busy)
+                        }
+                        if model.browseKind != nil {
+                            HStack {
+                                Button("Previous") { Task { await model.previousPage() } }.disabled(model.busy || !model.hasPreviousPage)
+                                Spacer()
+                                Text("Page \(model.pageNumber)").font(.caption)
+                                Spacer()
+                                Button("Next") { Task { await model.nextPage() } }.disabled(model.busy || model.nextCursor == nil)
+                            }.buttonStyle(.borderless)
+                        }
+                        ForEach(Array(model.collections.enumerated()), id: \.offset) { _, item in
+                            Button { Task { await model.open(item) } } label: {
+                                HStack {
+                                    VStack(alignment: .leading) {
+                                        Text(item.title)
+                                        if !item.subtitle.isEmpty { Text(item.subtitle).font(.caption).foregroundStyle(.secondary) }
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                                }
+                            }.disabled(model.busy)
+                        }
+                        if model.browseKind != nil && model.collections.isEmpty && model.tracks.isEmpty {
+                            Text("No items on this page.").foregroundStyle(.secondary)
+                        }
+                    }
                     Section("Songs") {
                         ForEach(Array(model.tracks.enumerated()), id: \.offset) { index, track in
                             Button {
@@ -187,6 +298,10 @@ struct RemoteLibraryView: View {
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                             }.disabled(model.busy)
+                            .contextMenu {
+                                Button("Favorite on server", systemImage: "heart") { Task { await model.favorite(track, saved: true) } }
+                                Button("Remove server favorite", systemImage: "heart.slash") { Task { await model.favorite(track, saved: false) } }
+                            }
                         }
                     }
                     if model.savedAccount {

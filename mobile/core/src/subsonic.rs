@@ -3,7 +3,10 @@
 use crate::CoreError;
 use crate::track_details::{LyricLine, TrackDetails, MAX_ARTWORK, MAX_LYRICS, parse_lrc};
 use opensubsonic::data::StructuredLyrics;
-use opensubsonic::{Auth, Client, Search3Options, StreamOptions};
+use opensubsonic::{Auth, Client, Search3Options, StreamOptions, AlbumListOptions};
+use opensubsonic::api::lists::AlbumListType;
+use crate::server_browse::{self as browse, BrowseKind, RemoteCollection, RemotePage, PAGE};
+use opensubsonic::data::{Child, AlbumId3};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::runtime::Runtime;
@@ -132,6 +135,89 @@ impl SubsonicSession {
     }
 }
 
+fn remote_song(song: Child) -> Option<RemoteTrack> {
+    if song.is_dir || song.is_video.unwrap_or(false) { return None; }
+    Some(RemoteTrack { id: song.id, title: song.title, artist: song.artist.unwrap_or_default(),
+        album: song.album.unwrap_or_default(), duration_ms: (song.duration.unwrap_or(0).max(0) as u64).saturating_mul(1000),
+        cover_id: song.cover_art })
+}
+fn album_card(album: AlbumId3) -> RemoteCollection {
+    RemoteCollection { id: album.id, title: album.name, subtitle: album.artist.unwrap_or_default(), kind: BrowseKind::Albums }
+}
+
+impl SubsonicSession {
+    pub(crate) fn browse(&self, kind: BrowseKind, parent: Option<RemoteCollection>, offset: u32) -> Result<RemotePage,CoreError> {
+        let offset = browse::valid_offset(offset)?;
+        runtime()?.block_on(async {
+            let failed = |_| network("Could not load the server library.");
+            if let Some(parent) = parent {
+                if parent.id.is_empty() || parent.id.len() > 1024 { return Err(browse::invalid()); }
+                return match parent.kind {
+                    BrowseKind::Artists => {
+                        let artist = self.client.get_artist(&parent.id).await.map_err(failed)?;
+                        let (rows,next) = browse::slice(artist.album,offset);
+                        Ok(RemotePage::collections(rows.into_iter().map(album_card).collect(),next))
+                    }
+                    BrowseKind::Albums => {
+                        let mut album = self.client.get_album(&parent.id).await.map_err(failed)?;
+                        album.song.sort_by_key(|song| (song.disc_number.unwrap_or(1), song.track.unwrap_or(0)));
+                        let (rows,next) = browse::slice(album.song,offset);
+                        Ok(RemotePage::tracks(rows.into_iter().filter_map(remote_song).collect(),next))
+                    }
+                    BrowseKind::Playlists => {
+                        let playlist = self.client.get_playlist(&parent.id).await.map_err(failed)?;
+                        let (rows,next) = browse::slice(playlist.entry,offset);
+                        Ok(RemotePage::tracks(rows.into_iter().filter_map(remote_song).collect(),next))
+                    }
+                    _ => Err(browse::invalid())
+                };
+            }
+            match kind {
+                BrowseKind::Albums => {
+                    let rows = self.client.get_album_list2(AlbumListType::AlphabeticalByName,
+                        &AlbumListOptions::new().size(PAGE as i32).offset(offset as i32)).await.map_err(failed)?;
+                    let next = browse::next(offset,rows.len());
+                    Ok(RemotePage::collections(rows.into_iter().take(PAGE).map(album_card).collect(),next))
+                }
+                BrowseKind::Artists => {
+                    let artists = self.client.get_artists(None).await.map_err(failed)?;
+                    let rows = artists.index.into_iter().flat_map(|index| index.artist).collect();
+                    let (rows,next) = browse::slice(rows,offset);
+                    Ok(RemotePage::collections(rows.into_iter().map(|artist| RemoteCollection {
+                        id: artist.id, title: artist.name, subtitle: String::new(), kind: BrowseKind::Artists,
+                    }).collect(),next))
+                }
+                BrowseKind::Playlists => {
+                    let rows = self.client.get_playlists(None).await.map_err(failed)?;
+                    let (rows,next) = browse::slice(rows,offset);
+                    Ok(RemotePage::collections(rows.into_iter().map(|playlist| RemoteCollection {
+                        id: playlist.id, title: playlist.name, subtitle: playlist.owner.unwrap_or_default(), kind: BrowseKind::Playlists,
+                    }).collect(),next))
+                }
+                BrowseKind::Favorites => {
+                    let starred = self.client.get_starred2(None).await.map_err(failed)?;
+                    let (rows,next) = browse::slice(starred.song,offset);
+                    Ok(RemotePage::tracks(rows.into_iter().filter_map(remote_song).collect(),next))
+                }
+                BrowseKind::Songs => {
+                    let found = self.client.search3("", &Search3Options::new().song_count(PAGE as i32)
+                        .song_offset(offset as i32).artist_count(0).album_count(0)).await.map_err(failed)?;
+                    let next = browse::next(offset, found.song.len());
+                    Ok(RemotePage::tracks(found.song.into_iter().take(PAGE).filter_map(remote_song).collect(),next))
+                }
+            }
+        })
+    }
+    pub(crate) fn favorite(&self, id: &str, saved: bool) -> Result<(), CoreError> {
+        if id.is_empty() || id.len() > 1024 { return Err(browse::invalid()); }
+        runtime()?.block_on(async {
+            let ids = [id];
+            let result = if saved { self.client.star(&ids,&[],&[]).await }
+                else { self.client.unstar(&ids,&[],&[]).await };
+            result.map(|_| ()).map_err(|_| network("Could not update server favorite."))
+        })
+    }
+}
 impl SubsonicSession {
     async fn cover(&self, id: &str) -> Option<Vec<u8>> {
         let url = self.client.cover_art_url(id, Some(768)).ok()?;
