@@ -138,4 +138,14 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(tracks.first { $0.id == saved.selectedId }?.title, "Ocean Signals")
     }
     #endif
+
+    func testStreamingAccountAuthorizationBindings() throws {
+        let auth = try beginServiceAuthorization(provider: .spotify, clientId: String(repeating: "a", count: 32))
+        let url = try XCTUnwrap(URLComponents(string: auth.authorizationUrl()))
+        XCTAssertEqual(url.host, "accounts.spotify.com")
+        XCTAssertEqual(auth.callbackScheme(), "sonora-mobile")
+        XCTAssertTrue(url.queryItems?.contains(where: { $0.name == "code_challenge_method" && $0.value == "S256" }) == true)
+        XCTAssertThrowsError(try auth.finish(callback: "sonora-mobile://account/spotify?code=fake&state=wrong"))
+        XCTAssertThrowsError(try connectYoutubeCookie(cookie: "PREF=fake", accountIndex: 0))
+    }
 }

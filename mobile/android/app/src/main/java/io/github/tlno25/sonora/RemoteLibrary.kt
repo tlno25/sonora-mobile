@@ -4,6 +4,9 @@ import android.net.Uri
 import android.content.Context
 import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
@@ -220,10 +223,11 @@ internal fun RemoteLibraryDialog(model: RemoteLibrary, onClose: () -> Unit,
         onDismissRequest = { if (!model.busy) onClose() },
         title = { Text(stringResource(R.string.sonora_music_server_2958d)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.then(if (model.session == null) Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()) else Modifier),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(enabled = !model.busy, onClick = { onAccount(io.github.tlno25.sonora.core.PublicProvider.YOUTUBE) }) { Text("YouTube Music") }
-                    OutlinedButton(enabled = !model.busy, onClick = { onAccount(io.github.tlno25.sonora.core.PublicProvider.SPOTIFY) }) { Text("Spotify") }
+                    OutlinedButton(enabled = !model.busy, modifier = Modifier.testTag("account-youtube"), onClick = { onAccount(io.github.tlno25.sonora.core.PublicProvider.YOUTUBE) }) { Text("YouTube Music") }
+                    OutlinedButton(enabled = !model.busy, modifier = Modifier.testTag("account-spotify"), onClick = { onAccount(io.github.tlno25.sonora.core.PublicProvider.SPOTIFY) }) { Text("Spotify") }
                 }
                 if (model.session == null) {
                     Text(stringResource(R.string.sonora_connect_to_your_own_https_music_server_b170b))

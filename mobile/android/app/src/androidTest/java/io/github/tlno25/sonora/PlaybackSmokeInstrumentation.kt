@@ -91,6 +91,12 @@ class PlaybackSmokeInstrumentation {
         check(colors.dark.accent != colors.light.accent)
         val link = io.github.tlno25.sonora.core.parseServiceLink("spotify:track:0123456789012345678901")
         check(link.provider == io.github.tlno25.sonora.core.PublicProvider.SPOTIFY)
+        val auth = io.github.tlno25.sonora.core.beginServiceAuthorization(
+            io.github.tlno25.sonora.core.PublicProvider.SPOTIFY, "a".repeat(32))
+        check(auth.callbackScheme() == "sonora-mobile")
+        check(android.net.Uri.parse(auth.authorizationUrl()).getQueryParameter("code_challenge_method") == "S256")
+        check(runCatching { auth.finish("sonora-mobile://account/spotify?state=wrong&code=fake") }.isFailure)
+        check(runCatching { io.github.tlno25.sonora.core.connectYoutubeCookie("PREF=fake",0u) }.isFailure)
         val context = targetContext
         val japanese = android.content.res.Configuration(context.resources.configuration).apply { setLocale(java.util.Locale.JAPANESE) }
         val ja = context.createConfigurationContext(japanese)

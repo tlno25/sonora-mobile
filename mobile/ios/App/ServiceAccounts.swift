@@ -46,6 +46,8 @@ struct ServiceAccountView: View {
     @State private var index = 0
     @State private var busy = false
     @State private var failure: String?
+    @State private var savedAccount = false
+    @State private var rememberAccount = false
     @State private var query = ""
     @State private var kind = AccountBrowse.favorites
     @State private var parent: ServiceLink?
@@ -55,12 +57,22 @@ struct ServiceAccountView: View {
     @State private var selected: ServiceLink?
     private var session: ServiceAccount? { accounts.sessions[provider] }
     private var title: String { provider == .youtube ? "YouTube Music" : "Spotify" }
+    private var slot: String { provider == .youtube ? "streaming_youtube" : "streaming_spotify" }
 
     var body: some View {
         List {
+            if session == nil && savedAccount {
+                Section("Saved account") {
+                    Button("Reconnect saved account") { Task { await reconnect() } }.disabled(busy)
+                    Button("Forget saved account", role: .destructive) { Task { await forget() } }.disabled(busy)
+                }
+            }
             if let session {
                 Section {
                     Text(session.accountName()).font(.headline)
+                    if savedAccount {
+                        Button("Forget saved account", role: .destructive) { Task { await forget() } }.disabled(busy)
+                    }
                     Button("Disconnect", role: .destructive) {
                         accounts.sessions.removeValue(forKey: provider)
                         results = []; next = nil; parent = nil; loaded = false
@@ -105,6 +117,7 @@ struct ServiceAccountView: View {
                 Section("Google") {
                     TextField("Google iOS OAuth Client ID", text: $googleClient)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Toggle("Remember account on this device", isOn: $rememberAccount).disabled(busy)
                     Button("Sign in with Google") { Task { await signIn(googleClient) } }
                         .disabled(busy || googleClient.isEmpty)
                     Text("Use an iOS OAuth client registered for this app and enable YouTube Data API. Google sign-in opens the system browser.")
@@ -114,13 +127,14 @@ struct ServiceAccountView: View {
                     SecureField("Cookie", text: $cookie).textInputAutocapitalization(.never).autocorrectionDisabled()
                     Stepper("Google account index: \(index)", value: $index, in: 0...7)
                     Button("Connect with Cookie") { Task { await connectCookie() } }.disabled(busy || cookie.isEmpty)
-                    Text("Paste a Cookie header from your own signed-in YouTube Music session. It is kept in memory only. Never share it with anyone.")
+                    Text("Paste a Cookie header from your own signed-in YouTube Music session. It is kept in memory unless you opt in to encrypted storage. Never share it with anyone.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             } else {
                 Section("Spotify") {
                     TextField("Spotify Client ID", text: $spotifyClient)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Toggle("Remember account on this device", isOn: $rememberAccount).disabled(busy)
                     Button("Sign in to Spotify") { Task { await signIn(spotifyClient) } }.disabled(busy || spotifyClient.count != 32)
                     Text("Register sonora-mobile://account/spotify for library authorization and sonora-mobile://spotify-callback for App Remote playback.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -136,7 +150,12 @@ struct ServiceAccountView: View {
             }
         }
         .onDisappear { if busy { browser.cancel() } }
-        .onAppear {
+        .task {
+            do {
+                let path = slot
+                savedAccount = try await Task.detached { try ServerCredentialStore.hasSaved(slot: path) }.value
+                rememberAccount = savedAccount
+            } catch { failure = "Could not read saved account." }
             if googleClient.isEmpty, let configured = Bundle.main.object(forInfoDictionaryKey: "SonoraGoogleClientID") as? String {
                 googleClient = configured
             }
@@ -147,6 +166,68 @@ struct ServiceAccountView: View {
         accounts.sessions[provider] = account
         loaded = false; results = []; parent = nil; next = nil
     }
+    private func persist(_ credential: ServerCredentials?) async {
+        let path = slot, keep = rememberAccount
+        do {
+            try await Task.detached {
+                if keep, let credential { try ServerCredentialStore.save(credential, slot: path) }
+                else { try ServerCredentialStore.forget(slot: path) }
+            }.value
+            savedAccount = keep && credential != nil
+        } catch { failure = "Connected, but the saved account could not be updated." }
+    }
+
+    private func persistOAuth(_ account: ServiceAccount, client: String) async {
+        guard let refresh = account.refreshCredential() else {
+            if rememberAccount { failure = "The provider did not issue a refresh credential; this session is temporary." }
+            else { await persist(nil) }
+            return
+        }
+        await persist(ServerCredentials(server: client, username: "", password: refresh,
+            provider: provider == .youtube ? "google-oauth" : "spotify-oauth"))
+    }
+
+    private func reconnect() async {
+        guard !busy else { return }
+        busy = true; failure = nil
+        defer { busy = false }
+        let path = slot, provider = provider
+        do {
+            guard let credential = try await Task.detached(operation: { try ServerCredentialStore.read(slot: path) }).value else {
+                savedAccount = false
+                return
+            }
+            let account = try await Task.detached {
+                if provider == .youtube, credential.provider == "youtube-cookie",
+                   let index = UInt32(credential.username) {
+                    return try connectYoutubeCookie(cookie: credential.password, accountIndex: index)
+                }
+                guard (provider == .youtube && credential.provider == "google-oauth")
+                    || (provider == .spotify && credential.provider == "spotify-oauth") else {
+                    throw URLError(.userAuthenticationRequired)
+                }
+                return try restoreServiceAuthorization(provider: provider, clientId: credential.server, refreshToken: credential.password)
+            }.value
+            rememberAccount = true
+            connected(account)
+            if credential.provider != "youtube-cookie" {
+                if provider == .youtube { googleClient = credential.server } else { spotifyClient = credential.server }
+                await persistOAuth(account, client: credential.server)
+            }
+        } catch { failure = "Could not reconnect. Sign in again if the saved account has expired." }
+    }
+
+    private func forget() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        let path = slot
+        do {
+            try await Task.detached { try ServerCredentialStore.forget(slot: path) }.value
+            savedAccount = false; rememberAccount = false
+        } catch { failure = "Could not remove saved account." }
+    }
+
     private func signIn(_ client: String) async {
         guard !busy else { return }
         busy = true; failure = nil
@@ -160,7 +241,9 @@ struct ServiceAccountView: View {
                     defer { busy = false }
                     do {
                         let callback = try result.get()
-                        connected(try await Task.detached { try authorization.finish(callback: callback) }.value)
+                        let account = try await Task.detached { try authorization.finish(callback: callback) }.value
+                        connected(account)
+                        await persistOAuth(account, client: client.trimmingCharacters(in: .whitespacesAndNewlines))
                     } catch { failure = "Could not sign in. Check the registered client, authorization and API settings." }
                 }
             }
@@ -175,7 +258,10 @@ struct ServiceAccountView: View {
         let value = cookie, account = UInt32(index)
         cookie = ""
         defer { busy = false }
-        do { connected(try await Task.detached { try connectYoutubeCookie(cookie: value, accountIndex: account) }.value) }
+        do {
+            connected(try await Task.detached { try connectYoutubeCookie(cookie: value, accountIndex: account) }.value)
+            await persist(ServerCredentials(server: "", username: String(account), password: value, provider: "youtube-cookie"))
+        }
         catch { failure = "YouTube Music did not accept this session. Check your Cookie and account index." }
     }
     private func browse(_ kind: AccountBrowse, collection: ServiceLink? = nil, append: Bool = false) async {
@@ -192,6 +278,9 @@ struct ServiceAccountView: View {
                 results += page.items.filter { seen.insert($0.kind + ":" + $0.id).inserted }
             } else { results = page.items }
             self.kind = kind; parent = collection; next = page.next; loaded = true
+            if savedAccount && rememberAccount && session.refreshCredential() != nil {
+                await persistOAuth(session, client: provider == .youtube ? googleClient : spotifyClient)
+            }
         } catch { failure = "Could not load the account library. Reconnect or check API permissions." }
     }
 }

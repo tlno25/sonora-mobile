@@ -8,6 +8,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
@@ -58,6 +60,9 @@ internal fun ServiceAccountScreen(provider: PublicProvider, activity: Activity, 
     val scope = rememberCoroutineScope()
     val session = ServiceAccounts.sessions[provider]
     val clientPrefs = context.getSharedPreferences("spotify_remote", 0)
+    val store = remember(provider) { ServerCredentialStore(context, "streaming_" + provider.name.lowercase()) }
+    var savedAccount by remember(provider) { mutableStateOf(store.hasSaved()) }
+    var rememberAccount by remember(provider) { mutableStateOf(savedAccount) }
     var client by remember { mutableStateOf(clientPrefs.getString("clientId", "").orEmpty()) }
     var cookie by remember { mutableStateOf("") }
     var accountIndex by remember { mutableStateOf("0") }
@@ -85,6 +90,51 @@ internal fun ServiceAccountScreen(provider: PublicProvider, activity: Activity, 
     fun connected(account: ServiceAccount) {
         ServiceAccounts.sessions[provider] = account
         rows = emptyList(); loaded = false; next = null; parent = null
+    }
+    suspend fun saveCredential(credentials: ServerCredentials?) {
+        try {
+            withContext(Dispatchers.IO) {
+                if (credentials != null && rememberAccount) store.save(credentials)
+                else store.forget()
+            }
+            savedAccount = store.hasSaved()
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { message = "Connected, but the saved account could not be updated." }
+    }
+    suspend fun saveSpotify(account: ServiceAccount, id: String) {
+        val refresh = account.refreshCredential()
+        if (rememberAccount && refresh.isNullOrBlank()) {
+            message = "Spotify did not issue a refresh credential; this session is temporary."
+            return
+        }
+        saveCredential(refresh?.let { ServerCredentials(id, "", it, "spotify-oauth") })
+    }
+    fun reconnect() {
+        run {
+            val credentials = withContext(Dispatchers.IO) { store.read() } ?: error("No saved account")
+            rememberAccount = true
+            val account = withContext(Dispatchers.IO) {
+                when {
+                    provider == PublicProvider.YOUTUBE && credentials.provider == "youtube-cookie" ->
+                        connectYoutubeCookie(credentials.password, credentials.username.toUInt())
+                    provider == PublicProvider.SPOTIFY && credentials.provider == "spotify-oauth" ->
+                        restoreServiceAuthorization(provider, credentials.server, credentials.password)
+                    else -> error("Wrong saved account")
+                }
+            }
+            connected(account)
+            if (provider == PublicProvider.SPOTIFY) {
+                client = credentials.server
+                clientPrefs.edit().putString("clientId",client).apply()
+                saveSpotify(account, credentials.server)
+            }
+        }
+    }
+    fun forget() {
+        run {
+            withContext(Dispatchers.IO) { store.forget() }
+            savedAccount = false; rememberAccount = false
+        }
     }
     fun acceptGoogle(result: AuthorizationResult) {
         val access = result.accessToken
@@ -119,7 +169,11 @@ internal fun ServiceAccountScreen(provider: PublicProvider, activity: Activity, 
         val callback = ServiceAccounts.callback ?: return@LaunchedEffect
         val auth = ServiceAccounts.pending ?: return@LaunchedEffect
         ServiceAccounts.callback = null; ServiceAccounts.pending = null
-        run { connected(withContext(Dispatchers.IO) { auth.finish(callback) }) }
+        run {
+            val account = withContext(Dispatchers.IO) { auth.finish(callback) }
+            connected(account)
+            saveSpotify(account, client.trim())
+        }
     }
     fun browse(type: AccountBrowse, collection: ServiceLink? = null, append: Boolean = false) {
         val account = session ?: return
@@ -130,6 +184,10 @@ internal fun ServiceAccountScreen(provider: PublicProvider, activity: Activity, 
             kind = type; parent = collection
             rows = if (append) (rows + page.items).distinctBy { it.kind to it.id } else page.items
             next = page.next; loaded = true
+            if (provider == PublicProvider.SPOTIFY && savedAccount && rememberAccount) {
+                // Keep the rotated refresh token, but never put an access token in storage.
+                saveSpotify(account,client.trim())
+            }
         }
     }
     Dialog(onDismissRequest = { if (!busy) onClose() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -140,24 +198,43 @@ internal fun ServiceAccountScreen(provider: PublicProvider, activity: Activity, 
                     TextButton(enabled = !busy, onClick = onClose) { Text("Done") }
                 }
                 if (session == null) {
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (savedAccount) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(enabled = !busy, onClick = ::reconnect) { Text("Reconnect saved account") }
+                            TextButton(enabled = !busy, onClick = ::forget) { Text("Forget") }
+                        }
+                    }
                     if (provider == PublicProvider.YOUTUBE) {
                         Button(enabled = !busy, onClick = ::signInGoogle, modifier = Modifier.fillMaxWidth()) { Text("Sign in with Google") }
                         Text("Google sign-in uses the official YouTube Data API. A registered Android OAuth client and enabled API are required.", style = MaterialTheme.typography.bodySmall)
                         HorizontalDivider()
                         Text("YouTube Music Cookie", style = MaterialTheme.typography.titleMedium)
-                        Text("Paste a Cookie header from your own signed-in YouTube Music session. It is kept in memory only. Never share it with anyone.", style = MaterialTheme.typography.bodySmall)
+                        Text("Paste a Cookie header from your own signed-in YouTube Music session. It is kept in memory unless you opt in to encrypted storage. Never share it with anyone.", style = MaterialTheme.typography.bodySmall)
                         OutlinedTextField(cookie, { cookie = it }, enabled = !busy, visualTransformation = PasswordVisualTransformation(),
                             label = { Text("Cookie") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(accountIndex, { if (it.length <= 1 && it.all(Char::isDigit)) accountIndex = it },
                             label = { Text("Google account index (0–7)") }, singleLine = true, enabled = !busy)
+                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Checkbox(checked = rememberAccount, enabled = !busy, onCheckedChange = { rememberAccount = it })
+                            Text("Remember account on this device")
+                        }
                         Button(enabled = !busy && cookie.isNotBlank() && (accountIndex.toIntOrNull() ?: -1) in 0..7, onClick = {
                             val value = cookie; cookie = ""
-                            run { connected(withContext(Dispatchers.IO) { connectYoutubeCookie(value, accountIndex.toUInt()) }) }
+                            val index = accountIndex.toUInt()
+                            run {
+                                connected(withContext(Dispatchers.IO) { connectYoutubeCookie(value, index) })
+                                saveCredential(ServerCredentials("", index.toString(), value, "youtube-cookie"))
+                            }
                         }) { Text("Connect with Cookie") }
                     } else {
                         OutlinedTextField(client, { client = it }, singleLine = true, enabled = !busy && ServiceAccounts.pending == null,
                             label = { Text("Spotify Client ID") }, modifier = Modifier.fillMaxWidth())
                         Text("Register sonora-mobile://account/spotify for library authorization and sonora-mobile://spotify-callback for App Remote playback.", style = MaterialTheme.typography.bodySmall)
+                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Checkbox(checked = rememberAccount, enabled = !busy && ServiceAccounts.pending == null, onCheckedChange = { rememberAccount = it })
+                            Text("Remember account on this device")
+                        }
                         Button(enabled = !busy && ServiceAccounts.pending == null && client.length == 32, onClick = {
                             run {
                                 val auth = withContext(Dispatchers.IO) { beginServiceAuthorization(provider, client.trim()) }
@@ -171,8 +248,10 @@ internal fun ServiceAccountScreen(provider: PublicProvider, activity: Activity, 
                             ServiceAccounts.pending = null; ServiceAccounts.callback = null
                         }) { Text("Cancel sign-in") }
                     }
+                    }
                 } else {
                     Text(session.accountName(), style = MaterialTheme.typography.titleMedium)
+                    if (savedAccount) TextButton(enabled = !busy, onClick = ::forget) { Text("Forget saved account") }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(selected = kind == AccountBrowse.FAVORITES && loaded, enabled = !busy,
                             onClick = { browse(AccountBrowse.FAVORITES) }, label = { Text("Liked songs") })

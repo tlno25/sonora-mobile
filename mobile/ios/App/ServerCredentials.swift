@@ -12,10 +12,10 @@ struct ServerCredentials: Codable, CustomStringConvertible {
 /// Stores the optional single account in the app's own Keychain access group.
 /// No iCloud synchronization or custom access group is required.
 enum ServerCredentialStore {
-    private static var query: [String: Any] {
+    private static func query(slot: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: "io.github.tlno25.sonora-mobile.subsonic",
-         kSecAttrAccount as String: "account",
+         kSecAttrAccount as String: slot,
          kSecAttrSynchronizable as String: false]
     }
 
@@ -23,8 +23,8 @@ enum ServerCredentialStore {
         let status: OSStatus
     }
 
-    static func read() throws -> ServerCredentials? {
-        var request = query
+    static func read(slot: String = "account") throws -> ServerCredentials? {
+        var request = query(slot: slot)
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
@@ -34,8 +34,8 @@ enum ServerCredentialStore {
         return try JSONDecoder().decode(ServerCredentials.self, from: data)
     }
 
-    static func hasSaved() throws -> Bool {
-        var request = query
+    static func hasSaved(slot: String = "account") throws -> Bool {
+        var request = query(slot: slot)
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         let status = SecItemCopyMatching(request as CFDictionary, nil)
         if status == errSecItemNotFound { return false }
@@ -43,7 +43,8 @@ enum ServerCredentialStore {
         return true
     }
 
-    static func save(_ credentials: ServerCredentials) throws {
+    static func save(_ credentials: ServerCredentials, slot: String = "account") throws {
+        let query = query(slot: slot)
         let data = try JSONEncoder().encode(credentials)
         let attributes: [String: Any] = [
             kSecValueData as String: data,
@@ -58,8 +59,8 @@ enum ServerCredentialStore {
         }
     }
 
-    static func forget() throws {
-        let status = SecItemDelete(query as CFDictionary)
+    static func forget(slot: String = "account") throws {
+        let status = SecItemDelete(query(slot: slot) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw StorageError(status: status) }
     }
 }

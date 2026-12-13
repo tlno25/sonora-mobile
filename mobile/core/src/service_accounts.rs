@@ -133,6 +133,7 @@ fn youtube_playlist(id:&str,title:&str,subtitle:&str)->Option<ServiceLink>{
     link(format!("https://www.youtube.com/playlist?list={id}"),title,subtitle)
 }
 fn spotify_track(row:&Value)->Option<ServiceLink>{
+    if row["is_local"].as_bool()==Some(true)||row["type"].as_str().is_some_and(|kind|kind!="track"){return None;}
     let id=row["id"].as_str()?;
     let artists=row["artists"].as_array().map(|rows|rows.iter().filter_map(|a|a["name"].as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
     link(format!("spotify:track:{id}"),row["name"].as_str()?,&artists)
@@ -237,6 +238,13 @@ impl ServiceAccount {
 #[uniffi::export]
 impl ServiceAccount {
     pub fn account_name(&self)->String{self.name.clone()}
+    // Only the long-lived refresh credential is exported for the host's
+    // opt-in encrypted account store. Access tokens are never exported.
+    pub fn refresh_credential(&self)->Option<String>{
+        if let Backend::OAuth{token,..}=&self.backend {
+            token.lock().unwrap_or_else(|e|e.into_inner()).refresh.clone()
+        }else{None}
+    }
     pub fn browse(&self,kind:AccountBrowse,query:String,parent:String,cursor:Option<String>)->Result<AccountPage,CoreError>{
         if query.len()>512||parent.len()>128||cursor.as_ref().is_some_and(|c|c.len()>1024){return Err(invalid());}
         subsonic::runtime()?.block_on(async{
@@ -262,6 +270,18 @@ impl ServiceAccount {
         })
     }
 }
+/// Restore an explicitly remembered OAuth account; the host supplies its
+/// Keychain/Keystore-protected refresh token. No embedded client secret.
+#[uniffi::export]
+pub fn restore_service_authorization(provider:PublicProvider,client_id:String,refresh_token:String)->Result<Arc<ServiceAccount>,CoreError>{
+    if !valid_client(provider,&client_id)||refresh_token.is_empty()||refresh_token.len()>8192
+        ||refresh_token.chars().any(char::is_whitespace){return Err(invalid());}
+    let endpoint=if provider==PublicProvider::Spotify{"https://accounts.spotify.com/api/token"}else{"https://oauth2.googleapis.com/token"};
+    let token=subsonic::runtime()?.block_on(exchange(endpoint,
+        &[("grant_type","refresh_token"),("client_id",&client_id),("refresh_token",&refresh_token)],Some(refresh_token.clone())))?;
+    ServiceAccount::authorized(provider,client_id,token)
+}
+
 // Android's official Google Identity AuthorizationClient supplies a short-lived
 // token; this app never asks for a Google password or reads browser cookies.
 #[uniffi::export]

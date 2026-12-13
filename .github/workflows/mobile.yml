@@ -54,6 +54,15 @@ jobs:
           sdkmanager 'platforms;android-37.2' 'build-tools;37.0.0' 'ndk;30.0.16248370'
           rustup toolchain install
           rustup target add aarch64-linux-android x86_64-linux-android
+          # QuickJS generates mobile-target C bindings with libclang on CI.
+          libclang=$(find /usr/lib/llvm-*/lib -maxdepth 1 -name 'libclang.so*' -print -quit 2>/dev/null || true)
+          if [ -z "$libclang" ]; then
+            sudo apt-get update
+            sudo apt-get install -y libclang-dev
+            libclang=$(find /usr/lib/llvm-*/lib -maxdepth 1 -name 'libclang.so*' -print -quit)
+          fi
+          test -n "$libclang"
+          echo "LIBCLANG_PATH=$(dirname "$libclang")" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: mobile/core
@@ -95,7 +104,7 @@ jobs:
         run: |
           mkdir -p dist
           cp mobile/android/app/build/outputs/apk/debug/app-debug.apk dist/sonora-mobile-arm64.apk
-          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify dist/sonora-mobile-arm64.apk
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs dist/sonora-mobile-arm64.apk | tee dist/android-signing-certificate.txt
           python3 mobile/scripts/verify-artifact.py apk dist/sonora-mobile-arm64.apk
       - uses: actions/upload-artifact@v7.0.2
         with:
@@ -103,6 +112,7 @@ jobs:
           path: |
             dist/sonora-mobile-arm64.apk
             dist/sonora-mobile-arm64.apk.sha256
+            dist/android-signing-certificate.txt
           if-no-files-found: error
       - name: Record resolved Android runtime dependencies
         run: |

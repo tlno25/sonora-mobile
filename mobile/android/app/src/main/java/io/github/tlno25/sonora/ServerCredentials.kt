@@ -16,9 +16,10 @@ internal data class ServerCredentials(val server: String, val username: String, 
 }
 
 /** One opt-in account, encrypted with an app-scoped, non-exportable Android Keystore key. */
-internal class ServerCredentialStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("server_credentials", Context.MODE_PRIVATE)
-    private val alias = "sonora.subsonic.credentials.v1"
+internal class ServerCredentialStore(context: Context, namespace: String = "subsonic") {
+    private val prefs = context.applicationContext.getSharedPreferences(
+        if (namespace == "subsonic") "server_credentials" else "service_credentials_$namespace", Context.MODE_PRIVATE)
+    private val alias = "sonora.$namespace.credentials.v1"
     private val aad = alias.toByteArray(Charsets.UTF_8)
     private fun keystore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     private fun encode(bytes: ByteArray) = Base64.encodeToString(bytes, Base64.NO_WRAP)

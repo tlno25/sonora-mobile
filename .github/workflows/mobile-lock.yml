@@ -1,8 +1,5 @@
 name: Resolve mobile dependencies
 on:
-  push:
-    branches: [mobile-native]
-    paths: ['mobile/core/Cargo.toml', '.github/workflows/mobile-lock.yml']
   workflow_dispatch:
 permissions:
   contents: read
