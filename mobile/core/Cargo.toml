@@ -35,5 +35,10 @@ ytmusic = { git = "https://github.com/sonorahq/ytmusic-rs", rev = "f6257099c282e
 ring = "=0.17.14"
 base64 = "=0.23.1"
 
+# The upstream client uses QuickJS. Its bundled C bindings only cover desktop
+# targets; generate the correct ABI for mobile instead of reusing Linux headers.
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+rquickjs = { version = "=0.12.2", features = ["bindgen"] }
+
 [profile.release]
 lto = "thin"
