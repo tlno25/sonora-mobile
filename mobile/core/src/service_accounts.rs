@@ -1,4 +1,4 @@
-//! Account metadata, not a protected audio-stream resolver. Cookies are
+//! Account metadata and authenticated playback sessions. Cookies are
 //! explicitly supplied by the owner and remain in memory; OAuth grants use
 //! provider-approved system-browser/OS authorization with minimal scopes.
 use crate::{CoreError,service_links::{parse_service_link,PublicProvider,ServiceLink},subsonic};
@@ -112,7 +112,7 @@ async fn exchange(endpoint:&str,fields:&[(&str,&str)],old_refresh:Option<String>
     Ok(Token{access,refresh,expires:Instant::now()+Duration::from_secs(ttl.saturating_sub(30))})
 }
 
-enum Backend{OAuth{client:String,token:Mutex<Token>},YoutubeCookie(ytmusic::YtMusic)}
+enum Backend{OAuth{client:String,token:Mutex<Token>},YoutubeCookie(Arc<ytmusic::YtMusic>)}
 #[derive(uniffi::Object)]
 pub struct ServiceAccount {provider:PublicProvider,backend:Backend,name:String,
     pages:Mutex<Vec<(AccountBrowse,String,Option<String>,Instant,AccountPage)>>,
@@ -336,6 +336,17 @@ impl ServiceAccount {
 }
 #[uniffi::export]
 impl ServiceAccount {
+    pub fn supports_youtube_playback(&self)->bool{
+        matches!(&self.backend,Backend::YoutubeCookie(_))
+    }
+    pub fn open_youtube_audio(&self, id:String, directory:String)->Result<Arc<crate::youtube_audio::YoutubeAudio>,CoreError>{
+        let item=parse_service_link(format!("https://www.youtube.com/watch?v={id}"))?;
+        if item.id!=id||item.kind!="video"{return Err(invalid());}
+        let Backend::YoutubeCookie(api)=&self.backend else{
+            return Err(fail("Connect a YouTube Music Cookie account for native playback. Google Data API authorization only provides metadata."));
+        };
+        crate::youtube_audio::YoutubeAudio::open(api.clone(),&id,&directory)
+    }
     pub fn account_name(&self)->String{self.name.clone()}
     // Only the long-lived refresh credential is exported for the host's
     // opt-in encrypted account store. Access tokens are never exported.
@@ -462,7 +473,7 @@ pub fn connect_youtube_cookie(cookie:String,account_index:u32)->Result<Arc<Servi
         tokio::time::timeout(Duration::from_secs(25),api.profile()).await
     }).map_err(|_|fail("YouTube Music login timed out."))?.map_err(|_|fail("YouTube Music did not accept the Cookie header."))?;
     if profile.name.is_empty(){return Err(invalid());}
-    Ok(Arc::new(ServiceAccount{provider:PublicProvider::Youtube,backend:Backend::YoutubeCookie(api),name:profile.name,pages:Mutex::new(Vec::new()),feed:Mutex::new(None),refresh:tokio::sync::Mutex::new(()),revision:std::sync::atomic::AtomicU64::new(0)}))
+    Ok(Arc::new(ServiceAccount{provider:PublicProvider::Youtube,backend:Backend::YoutubeCookie(Arc::new(api)),name:profile.name,pages:Mutex::new(Vec::new()),feed:Mutex::new(None),refresh:tokio::sync::Mutex::new(()),revision:std::sync::atomic::AtomicU64::new(0)}))
 }
 
 #[cfg(test)]

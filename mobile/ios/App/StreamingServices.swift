@@ -6,6 +6,7 @@ struct StreamingServices: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var phase
     let pauseNative: () -> Void
+    let onYoutubePlay: (ServiceLink) -> Void
     @ObservedObject var spotify: SpotifyRemoteModel
     @State private var preview = false
     @State private var input = ""
@@ -17,7 +18,8 @@ struct StreamingServices: View {
     @State private var searchPlaylists = false
     @State private var error: String?
 
-    init(pauseNative: @escaping () -> Void, spotify: SpotifyRemoteModel, initialLink: ServiceLink? = nil) {
+    init(pauseNative: @escaping () -> Void, spotify: SpotifyRemoteModel, initialLink: ServiceLink? = nil, onYoutubePlay: @escaping (ServiceLink) -> Void) {
+        self.onYoutubePlay = onYoutubePlay
         self.pauseNative = pauseNative
         self.spotify = spotify
         _selected = State(initialValue: initialLink)
@@ -30,7 +32,11 @@ struct StreamingServices: View {
                     VStack(alignment: .leading, spacing: 16) {
                         Text(link.title).font(.title2.bold())
                         if !link.subtitle.isEmpty { Text(link.subtitle).foregroundStyle(.secondary) }
-                        if link.provider == .youtube || preview {
+                        if link.provider == .youtube {
+                            Button("Play") { onYoutubePlay(link) }.buttonStyle(.borderedProminent)
+                            Text("YouTube Music uses the Sonora player. Connect a Cookie account in Music servers.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else if preview {
                             if phase == .active {
                                 EmbeddedService(link: link).id(link.embedUrl)
                                     .frame(height: link.provider == .youtube ? 260 : 380)
@@ -97,7 +103,7 @@ struct StreamingServices: View {
             }
         }
         .safeAreaInset(edge: .bottom) { Button("Done") { spotify.disconnect(); dismiss() }.padding(12) }
-        .onDisappear { spotify.disconnect() }
+        .onDisappear { if selected?.provider == .spotify { spotify.disconnect() } }
     }
 
     private func browse(host: String, path: String, queryName: String) {

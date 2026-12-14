@@ -26,6 +26,12 @@ struct PlaybackEntry {
     let url: URL
     let remote: Bool
     let remoteSource: RemoteSource?
+    let youtubeSource: YoutubeSource?
+
+    struct YoutubeSource {
+        let account: ServiceAccount
+        let link: ServiceLink
+    }
 
     struct RemoteSource {
         let session: ServerSession
@@ -42,6 +48,7 @@ struct PlaybackEntry {
         url = URL(fileURLWithPath: track.path)
         remote = false
         remoteSource = nil
+        youtubeSource = nil
     }
 
     init(radio station: MobileRadioStation, url: URL) {
@@ -54,6 +61,7 @@ struct PlaybackEntry {
         self.url = url
         remote = true
         remoteSource = nil
+        youtubeSource = nil
     }
 
     init(remote track: RemoteTrack, url: URL, session: ServerSession) {
@@ -66,6 +74,20 @@ struct PlaybackEntry {
         self.url = url
         remote = true
         remoteSource = RemoteSource(session: session, track: track)
+        youtubeSource = nil
+    }
+
+    init(youtube link: ServiceLink, account: ServiceAccount) {
+        id = "remote:youtube:" + UUID().uuidString
+        title = link.title
+        artist = link.subtitle
+        album = ""
+        duration = 0
+        gainMilli = 1000
+        url = URL(string: "sonora-youtube://track/\(UUID().uuidString).m4a")!
+        remote = true
+        remoteSource = nil
+        youtubeSource = YoutubeSource(account: account, link: link)
     }
 }
 
@@ -96,6 +118,7 @@ final class Library: NSObject, ObservableObject {
     private var originalQueue: [PlaybackEntry] = []
     private let player = AVPlayer()
     private var itemObservation: NSKeyValueObservation?
+    private var youtubeLoader: YoutubeResourceLoader?
     private var controlObservation: NSKeyValueObservation?
     private var ended = false
     private var directory: URL?
@@ -458,6 +481,10 @@ final class Library: NSObject, ObservableObject {
         let id = track.id
         detailTask = Task { [weak self] in
             let result = await Task.detached(priority: .utility) { () -> TrackDetails? in
+                if let source = track.youtubeSource {
+                    let art = source.link.artworkUrl.flatMap { try? serviceArtwork(address: $0) } ?? Data()
+                    return TrackDetails(artwork: art, synced: [], plain: "")
+                }
                 if let source = track.remoteSource {
                     return try? source.session.trackDetails(track: source.track)
                 }
@@ -599,6 +626,7 @@ final class Library: NSObject, ObservableObject {
         player.pause()
         itemObservation = nil
         player.replaceCurrentItem(with: nil)
+        youtubeLoader = nil
         queue = []
         originalQueue = []
         index = nil
@@ -639,7 +667,15 @@ final class Library: NSObject, ObservableObject {
             if autoplay { try AVAudioSession.sharedInstance().setActive(true) }
             player.pause()
             itemObservation = nil
-            let item = AVPlayerItem(url: track.url)
+            let item: AVPlayerItem
+            if let source = track.youtubeSource {
+                let loader = YoutubeResourceLoader(account: source.account, link: source.link)
+                youtubeLoader = loader
+                item = loader.item(url: track.url)
+            } else {
+                youtubeLoader = nil
+                item = AVPlayerItem(url: track.url)
+            }
             player.replaceCurrentItem(with: item)
             index = selected
             current = track
@@ -661,7 +697,7 @@ final class Library: NSObject, ObservableObject {
             updateNowPlaying()
             persistSnapshot()
         } catch {
-            failure = track.remote ? "Unable to start server playback." : error.localizedDescription
+            failure = track.youtubeSource != nil ? "YouTube Music playback failed. Check the Cookie account and track availability." : (track.remote ? "Unable to start server playback." : error.localizedDescription)
         }
     }
 
@@ -672,7 +708,7 @@ final class Library: NSObject, ObservableObject {
         seekGeneration &+= 1
         pendingPosition = nil
         seekInFlight = false
-        failure = current?.remote == true ? "Server playback failed." : "Unable to play this audio file."
+        failure = current?.youtubeSource != nil ? "YouTube Music playback failed. Check the Cookie account and track availability." : (current?.remote == true ? "Server playback failed." : "Unable to play this audio file.")
         updateNowPlaying()
     }
 
@@ -835,7 +871,6 @@ struct LibraryView: View {
     @State private var spotifyLink: ServiceLink?
     @State private var spotifyExpanded = false
     @AppStorage("sonora.spotify.clientID") private var spotifyClientID = ""
-    @Environment(\.openURL) private var openProviderURL
     private var includeLocal: Bool { streamingSource == nil }
     private var connectedProviders: [PublicProvider] {
         [.youtube, .spotify].filter { serviceAccounts.sessions[$0] != nil }
@@ -953,19 +988,29 @@ struct LibraryView: View {
         spotifyExpanded = false
     }
 
-    private func openStreaming(_ link: ServiceLink) {
+    private func openStreaming(_ link: ServiceLink, context: [ServiceLink] = []) {
         if link.provider == .spotify {
             guard !spotify.busy else { return }
             library.setPlaying(false)
             spotifyLink = link
             spotify.authorize(clientID: spotifyClientID, link: link, pauseNative: { library.setPlaying(false) })
         } else {
-            closeSpotify()
-            library.setPlaying(false)
-            if var components = URLComponents(string: link.canonicalUrl) {
-                components.host = "music.youtube.com"
-                if let url = components.url { openProviderURL(url) }
+            guard let account = serviceAccounts.sessions[.youtube], account.supportsYoutubePlayback() else {
+                library.failure = "Connect a YouTube Music Cookie account first."
+                showRemote = true
+                return
             }
+            closeSpotify()
+            var seen = Set<String>()
+            let rows = (context.isEmpty ? [link] : context).filter {
+                $0.provider == .youtube && $0.kind == "video" && seen.insert($0.id).inserted
+            }
+            guard !rows.isEmpty else {
+                library.failure = "Open the collection and select a song."
+                return
+            }
+            let selected = rows.firstIndex(where: { $0.id == link.id }) ?? 0
+            library.playRemote(rows.map { PlaybackEntry(youtube: $0, account: account) }, at: selected)
         }
     }
 
@@ -1044,7 +1089,7 @@ struct LibraryView: View {
                                     Text(LocalizedStringKey(page))
                                     Spacer()
                                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                                }
+                                }.contentShape(Rectangle())
                             }.buttonStyle(.plain).accessibilityIdentifier("library-\(page.lowercased())")
                         }
                     }
@@ -1079,7 +1124,7 @@ struct LibraryView: View {
                     ForEach(streamProviders, id: \.self) { provider in
                         if let account = serviceAccounts.sessions[provider] {
                             StreamingWorkspace(provider: provider, session: account, page: browse, query: query,
-                                onPlay: openStreaming,
+                                onPlay: { link, rows in openStreaming(link, context: rows) },
                                 onManage: { showRemote = true },
                                 onBrowse: { page in streamingSource = provider; localOnly = false; navigate(page) })
                                 .id("\(ObjectIdentifier(account)):\(browse)")
@@ -1368,7 +1413,8 @@ struct LibraryView: View {
                 }
             }
             .sheet(isPresented: $showServices, onDismiss: { serviceLink = nil }) {
-                StreamingServices(pauseNative: { library.setPlaying(false) }, spotify: spotify, initialLink: serviceLink)
+                StreamingServices(pauseNative: { library.setPlaying(false) }, spotify: spotify, initialLink: serviceLink,
+                    onYoutubePlay: { link in showServices = false; openStreaming(link) })
             }
             .onChange(of: connectedProviders) { _, providers in
                 if let streamingSource, !providers.contains(streamingSource) { self.streamingSource = nil }
@@ -1419,6 +1465,11 @@ struct LibraryView: View {
             }
             .onChange(of: library.playing) { _, playing in
                 if playing && spotifyLink != nil { closeSpotify() }
+            }
+            .onChange(of: serviceAccounts.sessions[.youtube].map { ObjectIdentifier($0) }) { _, currentAccount in
+                if let source = library.current?.youtubeSource, ObjectIdentifier(source.account) != currentAccount {
+                    library.stopAndClearQueue()
+                }
             }
             .safeAreaInset(edge: .bottom, spacing: 6) {
                 VStack(spacing: 8) {

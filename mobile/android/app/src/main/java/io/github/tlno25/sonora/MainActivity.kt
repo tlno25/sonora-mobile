@@ -175,7 +175,7 @@ class MainActivity : ComponentActivity() {
             if (spotifyPlayer.busy) spotifyPlayer.disconnect()
             spotifyLink = null; spotifyExpanded = false
         }
-        fun openStreaming(link: io.github.tlno25.sonora.core.ServiceLink) {
+        fun openStreaming(link: io.github.tlno25.sonora.core.ServiceLink, context: List<io.github.tlno25.sonora.core.ServiceLink> = emptyList()) {
             handoffError = null
             if (link.provider == io.github.tlno25.sonora.core.PublicProvider.SPOTIFY) {
                 if (spotifyPlayer.busy) return
@@ -185,18 +185,45 @@ class MainActivity : ComponentActivity() {
                 val client = getSharedPreferences("spotify_remote", MODE_PRIVATE).getString("clientId", "").orEmpty()
                 spotifyPlayer.connect(client, link) { player.pause() }
             } else {
-                // YouTube's official application owns playback; do not hide an
-                // embedded video player or extract an audio-only stream.
+                val account = ServiceAccounts.sessions[io.github.tlno25.sonora.core.PublicProvider.YOUTUBE]
+                if (account == null || !account.supportsYoutubePlayback()) {
+                    handoffError = "Connect a YouTube Music Cookie account first."
+                    accountProvider = io.github.tlno25.sonora.core.PublicProvider.YOUTUBE
+                    return
+                }
                 closeSpotify()
-                player.pause()
-                try {
-                    val url = Uri.parse(link.canonicalUrl).buildUpon().authority("music.youtube.com").build()
-                    startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, url))
-                } catch (_: Exception) { handoffError = "No application could open YouTube Music." }
+                val rows = (if (context.isNotEmpty()) context else listOf(link))
+                    .filter { it.provider == io.github.tlno25.sonora.core.PublicProvider.YOUTUBE && it.kind == "video" }
+                    .distinctBy { it.id }
+                if (rows.isEmpty()) {
+                    handoffError = "Open the collection and select a song."
+                    return
+                }
+                val entries = rows.map { row ->
+                    val id = "remote:youtube:" + java.util.UUID.randomUUID()
+                    val address = Uri.Builder().scheme("sonora-youtube").authority("track").appendPath(id).build()
+                    val item = MediaItem.Builder().setMediaId(id)
+                        .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder()
+                            .setTitle(row.title).setArtist(row.subtitle).build()).build()
+                    item to RemotePlaybackRegistry.Source(address, youtube = RemotePlaybackRegistry.YoutubeSource(account, row))
+                }
+                RemotePlaybackRegistry.install(entries.associate { it.first.mediaId to it.second })
+                player.setMediaItems(entries.map { it.first }, rows.indexOfFirst { it.id == link.id }.coerceAtLeast(0), 0L)
+                player.prepare()
+                player.play()
             }
         }
         LaunchedEffect(playing) {
             if (playing && spotifyLink != null) closeSpotify()
+        }
+        val youtubeAccount = ServiceAccounts.sessions[io.github.tlno25.sonora.core.PublicProvider.YOUTUBE]
+        LaunchedEffect(youtubeAccount) {
+            val id = player.currentMediaItem?.mediaId ?: return@LaunchedEffect
+            if (id.startsWith("remote:youtube:") && RemotePlaybackRegistry.youtube(id)?.account !== youtubeAccount) {
+                player.stop()
+                player.clearMediaItems()
+                RemotePlaybackRegistry.clear()
+            }
         }
         DisposableEffect(spotifyPlayer) {
             val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
@@ -332,7 +359,8 @@ class MainActivity : ComponentActivity() {
                 }
                 override fun onMediaItemTransition(item: MediaItem?, reason: Int) { current = item }
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                    failure = if (player.currentMediaItem?.mediaId?.startsWith("remote:") == true) "Server playback failed" else error.localizedMessage ?: "Playback failed"
+                    failure = if (player.currentMediaItem?.mediaId?.startsWith("remote:youtube:") == true) "YouTube Music playback failed. Check the Cookie account and track availability."
+                    else if (player.currentMediaItem?.mediaId?.startsWith("remote:") == true) "Server playback failed" else error.localizedMessage ?: "Playback failed"
                 }
             }
             player.addListener(listener)
@@ -589,7 +617,7 @@ class MainActivity : ComponentActivity() {
                         items(streamProviders, key = { "streaming:" + it.name }) { provider ->
                             ServiceAccounts.sessions[provider]?.let { session ->
                                 StreamingWorkspace(provider, session, browse, filter,
-                                    onOpen = { link -> openStreaming(link) },
+                                    onOpen = { link, rows -> openStreaming(link, rows) },
                                     onManage = { accountProvider = provider },
                                     onBrowse = { page -> source = provider; localOnly = false; navigate(page) })
                             }
@@ -837,7 +865,8 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (showServices) StreamingServices(lifecycleOwner = this@MainActivity,
-            onClose = { showServices = false; serviceLink = null }, onOpenPlayer = { player.pause() }, initialLink = serviceLink)
+            onClose = { showServices = false; serviceLink = null }, onOpenPlayer = { player.pause() }, initialLink = serviceLink,
+            onYoutubePlay = { link -> showServices = false; serviceLink = null; openStreaming(link) })
         accountProvider?.let { provider ->
             ServiceAccountScreen(provider, this@MainActivity, onClose = { accountProvider = null },
                 onLibrary = { accountProvider = null; source = provider; localOnly = false; navigate("Home") },

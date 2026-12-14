@@ -60,7 +60,7 @@ struct StreamingWorkspace: View {
     let session: ServiceAccount
     let page: String
     let query: String
-    let onPlay: (ServiceLink) -> Void
+    let onPlay: (ServiceLink, [ServiceLink]) -> Void
     let onManage: () -> Void
     let onBrowse: (String) -> Void
     @State private var parent: ServiceLink?
@@ -87,9 +87,9 @@ struct StreamingWorkspace: View {
         "\(revision):\(parent?.kind ?? ""):\(parent?.id ?? ""):\(search)"
     }
 
-    private func open(_ link: ServiceLink) {
+    private func open(_ link: ServiceLink, context: [ServiceLink]) {
         if link.kind == "playlist" || link.kind == "album" { parent = link }
-        else { onPlay(link) }
+        else { onPlay(link, context) }
     }
 
     var body: some View {
@@ -101,7 +101,12 @@ struct StreamingWorkspace: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(parent.title).font(.title2.bold())
                         Text(parent.subtitle).font(.caption).foregroundStyle(.secondary)
-                        Button("Play collection") { onPlay(parent) }.buttonStyle(.borderedProminent)
+                        Button("Play collection") {
+                            if provider == .youtube {
+                                if let first = rows.first(where: { $0.kind == "video" }) { onPlay(first, rows) }
+                            } else { onPlay(parent, rows) }
+                        }.buttonStyle(.borderedProminent)
+                        .disabled(provider == .youtube && !rows.contains(where: { $0.kind == "video" }))
                     }
                 }
             } else if page == "Search" {
@@ -125,7 +130,7 @@ struct StreamingWorkspace: View {
                         ScrollView(.horizontal) {
                             LazyHStack(alignment: .top, spacing: 12) {
                                 ForEach(Array(shelf.items.enumerated()), id: \.offset) { _, item in
-                                    Button { open(item) } label: {
+                                    Button { open(item, context: shelf.items) } label: {
                                         VStack(alignment: .leading, spacing: 4) {
                                             StreamingCover(link: item, size: 132)
                                             Text(item.title).font(.subheadline.weight(.medium)).lineLimit(2)
@@ -142,7 +147,7 @@ struct StreamingWorkspace: View {
                     $0.title.localizedCaseInsensitiveContains(query) || $0.subtitle.localizedCaseInsensitiveContains(query)
                 }
                 ForEach(Array(visible.enumerated()), id: \.offset) { _, item in
-                    Button { open(item) } label: {
+                    Button { open(item, context: visible) } label: {
                         HStack(spacing: 12) {
                             StreamingCover(link: item, size: 44)
                             VStack(alignment: .leading, spacing: 2) {

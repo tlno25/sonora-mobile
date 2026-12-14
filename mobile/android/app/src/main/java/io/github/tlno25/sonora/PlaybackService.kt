@@ -27,7 +27,9 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        val player = ExoPlayer.Builder(this).build().apply {
+        val player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(SonoraDataSourceFactory(this)))
+            .build().apply {
             setAudioAttributes(AudioAttributes.DEFAULT, true)
             setHandleAudioBecomingNoisy(true)
             setWakeMode(C.WAKE_MODE_LOCAL)
@@ -61,7 +63,9 @@ class PlaybackService : MediaSessionService() {
                         if (item.mediaId.startsWith("remote:")) {
                             if (controller.packageName != packageName) return@mapNotNull null
                             val uri = RemotePlaybackRegistry.resolve(item.mediaId) ?: return@mapNotNull null
-                            return@mapNotNull item.buildUpon().setUri(uri).build()
+                            return@mapNotNull item.buildUpon().setUri(uri).apply {
+                                if (uri.scheme == "sonora-youtube") setMimeType(androidx.media3.common.MimeTypes.AUDIO_MP4)
+                            }.build()
                         }
                         if (!item.mediaId.matches(Regex("[0-9a-f]{32}"))) return@mapNotNull null
                         val directory = File(root, item.mediaId)

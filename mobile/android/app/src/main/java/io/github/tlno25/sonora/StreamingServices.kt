@@ -34,7 +34,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun StreamingServices(lifecycleOwner: LifecycleOwner, onClose: () -> Unit, onOpenPlayer: () -> Unit, initialLink: ServiceLink? = null) {
+internal fun StreamingServices(lifecycleOwner: LifecycleOwner, onClose: () -> Unit, onOpenPlayer: () -> Unit, initialLink: ServiceLink? = null, onYoutubePlay: (ServiceLink) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var input by remember { mutableStateOf("") }
@@ -64,7 +64,8 @@ internal fun StreamingServices(lifecycleOwner: LifecycleOwner, onClose: () -> Un
                     if (link.subtitle.isNotBlank()) Text(link.subtitle)
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (link.provider == PublicProvider.YOUTUBE) {
-                            EmbeddedService(link, lifecycleOwner, Modifier.fillMaxWidth().height(260.dp))
+                            Button(onClick = { onYoutubePlay(link) }) { Text(sonoraLabel("Play")) }
+                            Text("YouTube Music uses the Sonora player. Connect a Cookie account in Music servers.", style = MaterialTheme.typography.bodySmall)
                         } else {
                             var preview by remember(link.id) { mutableStateOf(false) }
                             if (preview) EmbeddedService(link, lifecycleOwner, Modifier.fillMaxWidth().height(380.dp))

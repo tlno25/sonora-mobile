@@ -1,4 +1,5 @@
 mod service_accounts;
+mod youtube_audio;
 mod radio;
 mod replaygain;
 mod downloads;

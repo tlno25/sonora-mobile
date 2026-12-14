@@ -58,7 +58,7 @@ private fun StreamRow(link: ServiceLink, onOpen: (ServiceLink) -> Unit) {
 @Composable
 internal fun StreamingWorkspace(
     provider: PublicProvider, session: ServiceAccount, page: String, query: String,
-    onOpen: (ServiceLink) -> Unit, onManage: () -> Unit, onBrowse: (String) -> Unit
+    onOpen: (ServiceLink, List<ServiceLink>) -> Unit, onManage: () -> Unit, onBrowse: (String) -> Unit
 ) {
     var parent by remember(session, page) { mutableStateOf<ServiceLink?>(null) }
     var revision by remember(session, page) { mutableIntStateOf(0) }
@@ -78,8 +78,8 @@ internal fun StreamingWorkspace(
         else -> AccountBrowse.FAVORITES
     }
     val home = page == "Home" && parent == null
-    fun open(link: ServiceLink) {
-        if (link.kind == "playlist" || link.kind == "album") parent = link else onOpen(link)
+    fun open(link: ServiceLink, queue: List<ServiceLink> = rows) {
+        if (link.kind == "playlist" || link.kind == "album") parent = link else onOpen(link, queue)
     }
     LaunchedEffect(session, page, parent, revision, search) {
         if (page == "Search" && search.isBlank() && parent == null) return@LaunchedEffect
@@ -125,7 +125,10 @@ internal fun StreamingWorkspace(
                 Column(Modifier.weight(1f)) {
                     Text(parent!!.title, style = MaterialTheme.typography.titleLarge)
                     Text(parent!!.subtitle)
-                    Button(onClick = { onOpen(parent!!) }) { Text(stringResource(R.string.workspace_play_collection)) }
+                    Button(enabled = provider != PublicProvider.YOUTUBE || rows.any { it.kind == "video" }, onClick = {
+                        if (provider == PublicProvider.YOUTUBE) rows.firstOrNull { it.kind == "video" }?.let { onOpen(it, rows) }
+                        else onOpen(parent!!, rows)
+                    }) { Text(stringResource(R.string.workspace_play_collection)) }
                 }
             }
         } else if (page == "Search") {
@@ -143,7 +146,7 @@ internal fun StreamingWorkspace(
                 }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(shelf.items.distinctBy { it.kind + ":" + it.id }, key = { it.kind + ":" + it.id }) { item ->
-                        Column(Modifier.width(132.dp).clickable { open(item) }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(Modifier.width(132.dp).clickable { open(item, shelf.items) }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             StreamCover(item, 132)
                             Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
                             Text(item.subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
@@ -155,7 +158,7 @@ internal fun StreamingWorkspace(
             val visible = if (page == "Search" || query.isBlank()) rows else rows.filter {
                 it.title.contains(query, ignoreCase = true) || it.subtitle.contains(query, ignoreCase = true)
             }
-            visible.forEach { row -> StreamRow(row, ::open) }
+            visible.forEach { row -> StreamRow(row) { open(it, visible) } }
             if (next != null) TextButton(enabled = !busy, onClick = {
                 val cursor = next ?: return@TextButton
                 val collection = parent

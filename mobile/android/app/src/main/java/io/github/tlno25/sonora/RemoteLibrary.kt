@@ -32,14 +32,21 @@ import java.util.UUID
 
 /** Maps opaque queue IDs to signed URLs and metadata within the app process only. */
 internal object RemotePlaybackRegistry {
-    data class Source(val uri: Uri, val session: ServerSession? = null, val track: RemoteTrack? = null) {
+    data class YoutubeSource(val account: io.github.tlno25.sonora.core.ServiceAccount, val link: io.github.tlno25.sonora.core.ServiceLink)
+    data class Source(val uri: Uri, val session: ServerSession? = null, val track: RemoteTrack? = null, val youtube: YoutubeSource? = null) {
         override fun toString() = "Source([redacted])"
     }
     private var sources: Map<String, Source> = emptyMap()
     @Synchronized fun install(entries: Map<String, Source>) { sources = entries.toMap() }
     @Synchronized fun resolve(id: String): Uri? = sources[id]?.uri
     @Synchronized private fun source(id: String) = sources[id]
+    @Synchronized fun youtube(id: String): YoutubeSource? = sources[id]?.youtube
     fun details(id: String): TrackDetails? = source(id)?.let { value ->
+        val youtube = value.youtube
+        if (youtube != null) {
+            val art = youtube.link.artworkUrl?.let { runCatching { io.github.tlno25.sonora.core.serviceArtwork(it) }.getOrNull() } ?: byteArrayOf()
+            return@let TrackDetails(art, emptyList(), "")
+        }
         val session = value.session ?: return@let null
         val track = value.track ?: return@let null
         session.trackDetails(track)
