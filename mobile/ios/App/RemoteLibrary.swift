@@ -217,6 +217,7 @@ struct RemoteLibraryView: View {
     @ObservedObject var library: Library
     @ObservedObject var accounts: ServiceAccountsModel
     @ObservedObject var spotify: SpotifyRemoteModel
+    let onLibrary: (PublicProvider) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var downloadTarget: RemoteTrack?
 
@@ -235,7 +236,7 @@ struct RemoteLibraryView: View {
             List {
                 Section("Streaming services") {
                     NavigationLink {
-                        ServiceAccountView(provider: .youtube, accounts: accounts, spotify: spotify, pauseNative: { library.setPlaying(false) })
+                        ServiceAccountView(provider: .youtube, accounts: accounts, spotify: spotify, pauseNative: { library.setPlaying(false) }, onLibrary: { onLibrary(.youtube) })
                     } label: {
                         HStack {
                             Text("YouTube Music")
@@ -244,7 +245,7 @@ struct RemoteLibraryView: View {
                         }
                     }
                     NavigationLink {
-                        ServiceAccountView(provider: .spotify, accounts: accounts, spotify: spotify, pauseNative: { library.setPlaying(false) })
+                        ServiceAccountView(provider: .spotify, accounts: accounts, spotify: spotify, pauseNative: { library.setPlaying(false) }, onLibrary: { onLibrary(.spotify) })
                     } label: {
                         HStack {
                             Text("Spotify")

@@ -77,6 +77,7 @@ struct ServiceAccountView: View {
     @ObservedObject var accounts: ServiceAccountsModel
     @ObservedObject var spotify: SpotifyRemoteModel
     let pauseNative: () -> Void
+    let onLibrary: () -> Void
     @StateObject private var browser = AccountBrowser()
     @AppStorage("sonora.spotify.clientID") private var spotifyClient = ""
     @AppStorage("sonora.google.clientID") private var googleClient = ""
@@ -109,6 +110,7 @@ struct ServiceAccountView: View {
             if let session {
                 Section {
                     Text(session.accountName()).font(.headline)
+                    Button("Open music library", action: onLibrary).disabled(busy)
                     if savedAccount {
                         Button("Forget saved account", role: .destructive) { Task { await forget() } }.disabled(busy)
                     }

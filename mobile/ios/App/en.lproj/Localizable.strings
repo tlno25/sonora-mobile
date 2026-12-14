@@ -150,3 +150,18 @@
 "The official browser displays the provider’s login page. Sonora cannot read your browser passwords or cookies." = "The official browser displays the provider’s login page. Sonora cannot read your browser passwords or cookies.";
 "Sign-in was cancelled or expired. Try again." = "Sign-in was cancelled or expired. Try again.";
 "Use an iOS OAuth client registered for this app and enable YouTube Data API. Google sign-in opens a secure authentication sheet." = "Use an iOS OAuth client registered for this app and enable YouTube Data API. Google sign-in opens a secure authentication sheet.";
+
+"Account" = "Account";
+"Refresh" = "Refresh";
+"Play collection" = "Play collection";
+"Load more" = "Load more";
+"Some content could not be loaded. Refresh or reconnect the account." = "Some content could not be loaded. Refresh or reconnect the account.";
+"No items available." = "No items available.";
+"All sources" = "All sources";
+"Local" = "Local";
+"Listen again" = "Listen again";
+"From your library" = "From your library";
+"Quick picks" = "Quick picks";
+"Recaps" = "Recaps";
+
+"Open music library" = "Open music library";

@@ -78,7 +78,7 @@ internal fun openProviderTab(activity: Activity, url: Uri, browserPackage: Strin
 
 @Composable
 internal fun ServiceAccountScreen(provider: PublicProvider, activity: Activity, onClose: () -> Unit,
-    onSelect: (ServiceLink) -> Unit) {
+    onSelect: (ServiceLink) -> Unit, onLibrary: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val session = ServiceAccounts.sessions[provider]
@@ -333,6 +333,9 @@ internal fun ServiceAccountScreen(provider: PublicProvider, activity: Activity, 
                     }
                 } else {
                     Text(session.accountName(), style = MaterialTheme.typography.titleMedium)
+                    Button(onClick = onLibrary, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.workspace_open_library))
+                    }
                     if (savedAccount) TextButton(enabled = !busy, onClick = ::forget) { Text("Forget saved account") }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(selected = kind == AccountBrowse.FAVORITES && loaded, enabled = !busy,

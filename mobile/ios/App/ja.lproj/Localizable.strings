@@ -150,3 +150,18 @@
 "The official browser displays the provider’s login page. Sonora cannot read your browser passwords or cookies." = "公式ブラウザがサービスのログイン画面を表示します。Sonora はブラウザのパスワードや Cookie を読み取りません。";
 "Sign-in was cancelled or expired. Try again." = "ログインがキャンセルされたか、有効期限が切れました。もう一度お試しください。";
 "Use an iOS OAuth client registered for this app and enable YouTube Data API. Google sign-in opens a secure authentication sheet." = "このアプリに登録された iOS 用 OAuth クライアントを使用し、YouTube Data API を有効にしてください。Google のログインは安全な認証画面で行います。";
+
+"Account" = "アカウント";
+"Refresh" = "更新";
+"Play collection" = "まとめて再生";
+"Load more" = "さらに表示";
+"Some content could not be loaded. Refresh or reconnect the account." = "一部のコンテンツを読み込めませんでした。更新またはアカウントの再接続を行ってください。";
+"No items available." = "表示できる項目がありません。";
+"All sources" = "すべてのソース";
+"Local" = "ローカル";
+"Listen again" = "もう一度聴く";
+"From your library" = "ライブラリから";
+"Quick picks" = "クイックピック";
+"Recaps" = "Recap";
+
+"Open music library" = "音楽ライブラリを開く";

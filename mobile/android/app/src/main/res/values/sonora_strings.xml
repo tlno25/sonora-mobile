@@ -155,4 +155,15 @@
     <string name="account_browser_privacy">The official browser displays the provider’s login page. Sonora cannot read your browser passwords or cookies.</string>
     <string name="account_browser_waiting">Waiting for browser authorization. Complete sign-in, or cancel to try again.</string>
     <string name="account_cancel_sign_in">Cancel sign-in</string>
+    <string name="workspace_account">Account</string>
+    <string name="workspace_refresh">Refresh</string>
+    <string name="workspace_play_collection">Play collection</string>
+    <string name="workspace_search_provider">Search %1$s</string>
+    <string name="workspace_previous_results">Results for %1$s</string>
+    <string name="workspace_load_more">Load more</string>
+    <string name="workspace_partial_failure">Some content could not be loaded. Refresh or reconnect the account.</string>
+    <string name="workspace_empty">No items available.</string>
+    <string name="workspace_all">All sources</string>
+    <string name="workspace_local">Local</string>
+    <string name="workspace_open_library">Open music library</string>
 </resources>

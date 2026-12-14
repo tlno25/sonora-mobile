@@ -14,6 +14,7 @@ pub struct ServiceLink {
     pub subtitle: String,
     pub canonical_url: String,
     pub embed_url: String,
+    pub artwork_url: Option<String>,
 }
 
 fn invalid() -> CoreError { CoreError::Network { detail: "Enter a supported YouTube or Spotify link.".into() } }
@@ -26,18 +27,18 @@ fn playlist_id(id: &str) -> bool {
 fn spotify_id(id: &str) -> bool { id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric()) }
 
 fn youtube(id: &str, title: String, subtitle: String) -> ServiceLink {
-    ServiceLink { provider: PublicProvider::Youtube, id: id.into(), kind: "video".into(), title, subtitle,
+    ServiceLink { provider: PublicProvider::Youtube, id: id.into(), kind: "video".into(), title, subtitle, artwork_url: None,
         canonical_url: format!("https://www.youtube.com/watch?v={id}"),
         embed_url: format!("https://www.youtube.com/embed/{id}?playsinline=1&controls=1") }
 }
 fn youtube_playlist(id: &str, title: String, subtitle: String) -> ServiceLink {
-    ServiceLink { provider: PublicProvider::Youtube, id: id.into(), kind: "playlist".into(), title, subtitle,
+    ServiceLink { provider: PublicProvider::Youtube, id: id.into(), kind: "playlist".into(), title, subtitle, artwork_url: None,
         canonical_url: format!("https://www.youtube.com/playlist?list={id}"),
         embed_url: format!("https://www.youtube.com/embed?listType=playlist&list={id}&playsinline=1&controls=1") }
 }
 fn spotify(kind: &str, id: &str) -> ServiceLink {
     ServiceLink { provider: PublicProvider::Spotify, id: id.into(), kind: kind.into(),
-        title: format!("Spotify {kind}"), subtitle: String::new(),
+        title: format!("Spotify {kind}"), subtitle: String::new(), artwork_url: None,
         canonical_url: format!("https://open.spotify.com/{kind}/{id}"),
         embed_url: format!("https://open.spotify.com/embed/{kind}/{id}") }
 }

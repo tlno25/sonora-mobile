@@ -828,6 +828,21 @@ struct LibraryView: View {
     @State private var importing = false
     @State private var query = ""
     @State private var browse = "Home"
+    @State private var streamingSource: PublicProvider?
+    @State private var localOnly = false
+    @State private var serviceLink: ServiceLink?
+    private var includeLocal: Bool { streamingSource == nil }
+    private var connectedProviders: [PublicProvider] {
+        [.youtube, .spotify].filter { serviceAccounts.sessions[$0] != nil }
+    }
+    private var streamProviders: [PublicProvider] {
+        connectedProviders.filter { !localOnly && (streamingSource == nil || streamingSource == $0) }
+    }
+    private var supportsStreaming: Bool {
+        ["Home","Songs","Favorites","Playlists","Albums","Search"].contains(browse)
+            && selectedPlaylist == nil && selectedGroup == nil
+    }
+
     @State private var selectedGroup: LibraryGroup?
     @State private var libraryWidth: CGFloat = 320
     private struct LibraryGroup: Hashable {
@@ -930,6 +945,9 @@ struct LibraryView: View {
         selectedPlaylist = nil
         selectedGroup = nil
         browse = page
+        if !["Home","Songs","Favorites","Playlists","Albums","Search"].contains(page) {
+            streamingSource = nil; localOnly = false
+        }
         if page != "Search" { query = "" }
     }
     private var sidebar: some View {
@@ -952,7 +970,7 @@ struct LibraryView: View {
                 }.padding(.horizontal,12).padding(.top,16)
                 ForEach(library.playlists, id: \.id) { playlist in
                     SonoraNavButton(title: playlist.name, icon: "list-music", selected: selectedPlaylist == playlist.id, localize: false) {
-                        navigate("Songs"); selectedPlaylist = playlist.id
+                        navigate("Songs"); streamingSource = nil; selectedPlaylist = playlist.id
                     }
                 }
                 SonoraNavButton(title: "Services", icon: "radio", selected: browse == "Services") { navigate("Services") }
@@ -976,7 +994,7 @@ struct LibraryView: View {
                 }
                 if isLibraryPage && sizeClass != .regular {
                 Section {
-                    Picker("Library", selection: Binding(get: { browse }, set: { browse = $0; selectedPlaylist = nil; selectedGroup = nil })) {
+                    Picker("Library", selection: Binding(get: { browse }, set: { navigate($0) })) {
                         ForEach(["Songs", "Albums", "Artists", "Favorites", "Playlists"], id: \.self) { Text(LocalizedStringKey($0)).tag($0) }
                     }.pickerStyle(.segmented)
                     if let selectedGroup {
@@ -989,25 +1007,50 @@ struct LibraryView: View {
                 if sizeClass == .regular, let selectedGroup {
                     Button { self.selectedGroup = nil } label: { Label(selectedGroup.name, systemImage: "chevron.left") }
                 }
+                if supportsStreaming && !connectedProviders.isEmpty {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 8) {
+                            Button("All sources") { streamingSource = nil; localOnly = false }
+                                .buttonStyle(.bordered).tint(includeLocal && !localOnly ? Color.accentColor : .secondary)
+                            Button("Local") { streamingSource = nil; localOnly = true }
+                                .buttonStyle(.bordered).tint(localOnly ? Color.accentColor : .secondary)
+                            ForEach(connectedProviders, id: \.self) { provider in
+                                Button(streamingProviderName(provider)) { streamingSource = provider; localOnly = false }
+                                    .buttonStyle(.bordered).tint(streamingSource == provider ? Color.accentColor : .secondary)
+                            }
+                        }
+                    }.scrollIndicators(.hidden)
+                }
                 if browse == "Home" {
                     Section {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Your music").font(.largeTitle.bold())
-                            Text(library.loading ? "Loading library…" : (library.tracks.isEmpty ? "Import music to start listening." : "One library. All your music."))
+                            Text(library.loading ? "Loading library…" : (library.tracks.isEmpty && connectedProviders.isEmpty ? "Import music to start listening." : "One library. All your music."))
                                 .foregroundStyle(palette.muted)
-                            HStack(spacing: 8) {
+                            if includeLocal { HStack(spacing: 8) {
                                 Button { navigate("Songs") } label: { Label("\(library.tracks.count) songs", systemImage: "music.note") }
                                     .disabled(library.loading)
                                     .accessibilityIdentifier("home-song-count")
                                     .accessibilityValue(String(library.tracks.count))
                                 Button { navigate("Favorites") } label: { Label("\(library.favorites.count) favorites", systemImage: "heart") }
-                            }.buttonStyle(.bordered)
+                            }.buttonStyle(.bordered) }
                             Button { navigate("Recents") } label: { Label("Recently played", systemImage: "clock") }
                             Button { navigate("Services") } label: { Label("Connect a music service", systemImage: "radio") }
                         }.padding(.vertical, 16)
                     }
                 }
-                if browse == "Home", !homeAlbums.isEmpty {
+                if supportsStreaming {
+                    ForEach(streamProviders, id: \.self) { provider in
+                        if let account = serviceAccounts.sessions[provider] {
+                            StreamingWorkspace(provider: provider, session: account, page: browse, query: query,
+                                onPlay: { link in library.setPlaying(false); serviceLink = link; showServices = true },
+                                onManage: { showRemote = true },
+                                onBrowse: { page in streamingSource = provider; localOnly = false; navigate(page) })
+                                .id("\(ObjectIdentifier(account)):\(browse)")
+                        }
+                    }
+                }
+                if includeLocal && browse == "Home", !homeAlbums.isEmpty {
                     Section {
                         ScrollView(.horizontal) {
                             LazyHStack(alignment: .top, spacing: 16) {
@@ -1024,7 +1067,7 @@ struct LibraryView: View {
                         }
                     }
                 }
-                if browse == "Home", !homeRecent.isEmpty {
+                if includeLocal && browse == "Home", !homeRecent.isEmpty {
                     Section("Recently played") {
                         ForEach(homeRecent, id: \.id) { track in
                             Button { library.play(track, in: homeRecent) } label: {
@@ -1046,13 +1089,13 @@ struct LibraryView: View {
                         Button { showRemote = true } label: { Label("Subsonic · Jellyfin · Plex", systemImage: "server.rack") }
                     }
                 }
-                if browse == "Playlists" || selectedPlaylist != nil || browse == "Home" {
+                if includeLocal && (browse == "Playlists" || selectedPlaylist != nil || browse == "Home") {
                 Section("Playlists") {
                     Button { selectedPlaylist = nil; browse = "Songs"; selectedGroup = nil } label: {
                         Label("All songs", systemImage: selectedPlaylist == nil ? "checkmark.circle.fill" : "music.note.list")
                     }
                     ForEach(library.playlists, id: \.id) { playlist in
-                        Button { browse = "Songs"; selectedGroup = nil; selectedPlaylist = playlist.id } label: {
+                        Button { streamingSource = nil; browse = "Songs"; selectedGroup = nil; selectedPlaylist = playlist.id } label: {
                             Label(playlist.name, systemImage: selectedPlaylist == playlist.id ? "checkmark.circle.fill" : "music.note.list")
                         }
                          .swipeActions {
@@ -1071,9 +1114,9 @@ struct LibraryView: View {
                     }
                     if library.recentIDs.isEmpty { Text("No recent local playback.").foregroundStyle(.secondary) }
                 }
-                if browse != "Services" && browse != "Playlists" && browse != "Home" {
+                if includeLocal && browse != "Services" && browse != "Playlists" && browse != "Home" {
                 if library.loading { ProgressView() }
-                if !library.loading && library.tracks.isEmpty {
+                if !library.loading && library.tracks.isEmpty && streamProviders.isEmpty {
                     ContentUnavailableView("No music", systemImage: "music.note",
                         description: Text("Import an audio file to start listening."))
                 }
@@ -1238,7 +1281,10 @@ struct LibraryView: View {
                 }
             }
             .sheet(isPresented: $showRemote) {
-                RemoteLibraryView(model: remote, library: library, accounts: serviceAccounts, spotify: spotify)
+                RemoteLibraryView(model: remote, library: library, accounts: serviceAccounts, spotify: spotify, onLibrary: { provider in
+                    showRemote = false
+                    streamingSource = provider; localOnly = false; navigate("Home")
+                })
             }
             .sheet(isPresented: $showQueueSheet) { PlayingQueueView(library: library) }
             .sheet(isPresented: $showRadio) {
@@ -1250,7 +1296,12 @@ struct LibraryView: View {
                     }
                 }
             }
-            .sheet(isPresented: $showServices) { StreamingServices(pauseNative: { library.setPlaying(false) }, spotify: spotify) }
+            .sheet(isPresented: $showServices, onDismiss: { serviceLink = nil }) {
+                StreamingServices(pauseNative: { library.setPlaying(false) }, spotify: spotify, initialLink: serviceLink)
+            }
+            .onChange(of: connectedProviders) { _, providers in
+                if let streamingSource, !providers.contains(streamingSource) { self.streamingSource = nil }
+            }
             .sheet(isPresented: $showSettings) {
                 NavigationStack {
                     List {

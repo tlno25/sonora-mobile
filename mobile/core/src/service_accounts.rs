@@ -10,7 +10,7 @@ use url::Url;
 
 const SPOTIFY_REDIRECT:&str="sonora-mobile://account/spotify";
 const GOOGLE_SCOPE:&str="https://www.googleapis.com/auth/youtube.readonly";
-const SPOTIFY_SCOPE:&str="user-library-read playlist-read-private playlist-read-collaborative";
+const SPOTIFY_SCOPE:&str="user-library-read playlist-read-private playlist-read-collaborative user-read-recently-played";
 const PAGE:usize=50;
 fn fail(message:&str)->CoreError{CoreError::Network{detail:message.into()}}
 fn invalid()->CoreError{fail("Invalid or expired account authorization.")}
@@ -114,20 +114,103 @@ async fn exchange(endpoint:&str,fields:&[(&str,&str)],old_refresh:Option<String>
 
 enum Backend{OAuth{client:String,token:Mutex<Token>},YoutubeCookie(ytmusic::YtMusic)}
 #[derive(uniffi::Object)]
-pub struct ServiceAccount {provider:PublicProvider,backend:Backend,name:String}
+pub struct ServiceAccount {provider:PublicProvider,backend:Backend,name:String,
+    pages:Mutex<Vec<(AccountBrowse,String,Option<String>,Instant,AccountPage)>>,
+    feed:Mutex<Option<(Instant,Vec<AccountShelf>)>>,
+    refresh:tokio::sync::Mutex<()>,
+    revision:std::sync::atomic::AtomicU64,
+}
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq,uniffi::Enum)]
-pub enum AccountBrowse {Favorites,Playlists,Search,PlaylistItems}
-#[derive(uniffi::Record)]
+pub enum AccountBrowse {Favorites,Playlists,Search,PlaylistItems,Albums,AlbumItems}
+#[derive(Clone,uniffi::Record)]
 pub struct AccountPage {pub items:Vec<ServiceLink>,pub next:Option<String>}
 
 fn link(raw:String,title:&str,subtitle:&str)->Option<ServiceLink>{
     let mut item=parse_service_link(raw).ok()?;
     item.title=title.chars().take(512).collect();item.subtitle=subtitle.chars().take(512).collect();Some(item)
 }
+/// Only public provider artwork hosts; never attach a session token or cookie.
+fn public_artwork(raw:&str)->Option<String>{
+    let url=Url::parse(raw).ok()?;
+    let host=url.host_str()?;
+    let permitted=["ytimg.com","googleusercontent.com","ggpht.com","scdn.co","spotifycdn.com"]
+        .iter().any(|domain|host==*domain||host.ends_with(&format!(".{domain}")));
+    (permitted&&url.scheme()=="https"&&url.username().is_empty()&&url.password().is_none()
+        &&url.port().is_none()&&raw.len()<=2048).then(||url.to_string())
+}
+/// Bounded, credential-free cover download for the native thumbnail views.
+#[uniffi::export]
+pub fn service_artwork(address:String)->Result<Vec<u8>,CoreError>{
+    let address=public_artwork(&address).ok_or_else(invalid)?;
+    subsonic::runtime()?.block_on(async {
+        let mut response=subsonic::secure_http()?.get(address).send().await.map_err(|_|fail("Artwork unavailable."))?
+            .error_for_status().map_err(|_|fail("Artwork unavailable."))?;
+        const MAX:usize=2*1024*1024;
+        if response.content_length().is_some_and(|n|n>MAX as u64){return Err(fail("Artwork too large."));}
+        let mut bytes=Vec::new();
+        while let Some(chunk)=response.chunk().await.map_err(|_|fail("Artwork unavailable."))?{
+            if chunk.len()>MAX.saturating_sub(bytes.len()){return Err(fail("Artwork too large."));}
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    })
+}
+fn with_art(mut item:ServiceLink,raw:Option<&str>)->ServiceLink{
+    item.artwork_url=raw.and_then(public_artwork);item
+}
+fn yt_album(row:ytmusic::Album)->Option<ServiceLink>{
+    let id=row.playlist_id?;
+    let item=youtube_playlist(&id,&row.title,&row.artists.iter().map(|a|a.name.as_str()).collect::<Vec<_>>().join(", "))?;
+    Some(with_art(item,row.thumbnails.first().map(|t|t.url.as_str())))
+}
+fn yt_playlist(row:ytmusic::Playlist)->Option<ServiceLink>{
+    let item=youtube_playlist(&row.id,&row.title,row.author.as_deref().unwrap_or(""))?;
+    Some(with_art(item,row.thumbnails.first().map(|t|t.url.as_str())))
+}
+fn spotify_album(row:&Value)->Option<ServiceLink>{
+    let id=row["id"].as_str()?;
+    let artists=row["artists"].as_array().map(|a|a.iter().filter_map(|x|x["name"].as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+    Some(with_art(link(format!("spotify:album:{id}"),row["name"].as_str()?,&artists)?,row["images"][0]["url"].as_str()))
+}
+
+#[derive(Clone,uniffi::Record)]
+pub struct AccountShelf {pub title:String,pub items:Vec<ServiceLink>}
+
+fn youtube_home(value:&Value)->Vec<AccountShelf>{
+    use ytmusic::parse;
+    let mut shelves=Vec::new();
+    for shelf in parse::find_renderers(value,"musicCarouselShelfRenderer").into_iter().take(20){
+        let title=shelf["header"]["musicCarouselShelfBasicHeaderRenderer"]["title"]["runs"][0]["text"].as_str().unwrap_or("Discover");
+        if title=="Music videos for you"{continue;}
+        let Some(contents)=shelf["contents"].as_array() else{continue};
+        let mut items=Vec::new();
+        for node in contents.iter().take(24){
+            let item=parse::two_row_playlist(node).and_then(yt_playlist)
+                .or_else(||parse::two_row_album(node).and_then(yt_album))
+                .or_else(||parse::list_item_track(node).and_then(youtube_track))
+                .or_else(||{
+                    let r=&node["musicTwoRowItemRenderer"];
+                    let id=r["thumbnailOverlay"]["musicItemThumbnailOverlayRenderer"]["content"]["musicPlayButtonRenderer"]["playNavigationEndpoint"]["watchEndpoint"]["videoId"].as_str()
+                        .or_else(||r["navigationEndpoint"]["watchEndpoint"]["videoId"].as_str())?;
+                    let title=r["title"]["runs"][0]["text"].as_str()?;
+                    let subtitle=r["subtitle"]["runs"].as_array().map(|runs|runs.iter().filter_map(|v|v["text"].as_str()).collect::<String>()).unwrap_or_default();
+                    let art=parse::thumbnails(r);
+                    Some(with_art(link(format!("https://www.youtube.com/watch?v={id}"),title,&subtitle)?,art.first().map(|t|t.url.as_str())))
+                });
+            if let Some(item)=item{
+                if !items.iter().any(|old:&ServiceLink|old.id==item.id&&old.kind==item.kind){items.push(item);}
+            }
+        }
+        if !items.is_empty(){shelves.push(AccountShelf{title:title.chars().take(160).collect(),items});}
+    }
+    // Match the desktop's leading shelves while keeping provider order otherwise.
+    shelves.sort_by_key(|s|match s.title.as_str(){"Listen again"=>0,"From your library"=>1,"Recaps"=>2,"Quick picks"=>3,_=>4});
+    shelves
+}
 fn youtube_track(row:ytmusic::Track)->Option<ServiceLink>{
     if !row.available{return None;}
-    link(format!("https://www.youtube.com/watch?v={}",row.video_id?),&row.title,&row.artists.iter().map(|a|a.name.as_str()).collect::<Vec<_>>().join(", "))
+    Some(with_art(link(format!("https://www.youtube.com/watch?v={}",row.video_id?),&row.title,&row.artists.iter().map(|a|a.name.as_str()).collect::<Vec<_>>().join(", "))?,row.thumbnails.first().map(|t|t.url.as_str())))
 }
 fn youtube_playlist(id:&str,title:&str,subtitle:&str)->Option<ServiceLink>{
     link(format!("https://www.youtube.com/playlist?list={id}"),title,subtitle)
@@ -136,7 +219,7 @@ fn spotify_track(row:&Value)->Option<ServiceLink>{
     if row["is_local"].as_bool()==Some(true)||row["type"].as_str().is_some_and(|kind|kind!="track"){return None;}
     let id=row["id"].as_str()?;
     let artists=row["artists"].as_array().map(|rows|rows.iter().filter_map(|a|a["name"].as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-    link(format!("spotify:track:{id}"),row["name"].as_str()?,&artists)
+    Some(with_art(link(format!("spotify:track:{id}"),row["name"].as_str()?,&artists)?,row["album"]["images"][0]["url"].as_str()))
 }
 fn offset(cursor:Option<&str>)->Result<usize,CoreError>{
     let n=match cursor{Some(c)=>c.parse::<usize>().map_err(|_|invalid())?,None=>0};
@@ -163,10 +246,15 @@ impl ServiceAccount {
                 else{data["items"][0]["snippet"]["title"].as_str()};
             name.filter(|n|!n.is_empty()).map(str::to_owned).ok_or_else(||fail("No authorized music account was found."))
         })?;
-        Ok(Arc::new(Self{provider,name,backend:Backend::OAuth{client,token:Mutex::new(token)}}))
+        Ok(Arc::new(Self{provider,name,backend:Backend::OAuth{client,token:Mutex::new(token)},pages:Mutex::new(Vec::new()),feed:Mutex::new(None),refresh:tokio::sync::Mutex::new(()),revision:std::sync::atomic::AtomicU64::new(0)}))
     }
     async fn access(&self)->Result<String,CoreError>{
         let Backend::OAuth{client,token}= &self.backend else{return Err(invalid())};
+        let old=token.lock().unwrap_or_else(|e|e.into_inner()).clone();
+        if Instant::now()<old.expires{return Ok(old.access);}
+        // A newly opened home/library page may overlap a previous request.
+        // Serialize refresh-token rotation and recheck after taking the lock.
+        let _refresh=self.refresh.lock().await;
         let old=token.lock().unwrap_or_else(|e|e.into_inner()).clone();
         if Instant::now()<old.expires{return Ok(old.access);}
         let refresh=old.refresh.ok_or_else(||fail("Authorization expired. Sign in again."))?;
@@ -186,6 +274,11 @@ impl ServiceAccount {
             let path=match kind{
                 AccountBrowse::Favorites=>"me/tracks".into(),
                 AccountBrowse::Playlists=>"me/playlists".into(),
+                AccountBrowse::Albums=>"me/albums".into(),
+                AccountBrowse::AlbumItems=>{
+                    let item=parse_service_link(format!("spotify:album:{parent}"))?;
+                    format!("albums/{}/tracks",item.id)
+                },
                 AccountBrowse::Search=>{parameters.extend([("type","track"),("q",query)]);"search".into()},
                 AccountBrowse::PlaylistItems=>{
                     let item=parse_service_link(format!("spotify:playlist:{parent}"))?;
@@ -197,7 +290,9 @@ impl ServiceAccount {
             let rows=page["items"].as_array().ok_or_else(||fail("Provider returned no library page."))?;
             let items=rows.iter().take(limit).filter_map(|row|{
                 match kind{
-                    AccountBrowse::Playlists=>link(format!("spotify:playlist:{}",row["id"].as_str()?),row["name"].as_str()?,row["owner"]["display_name"].as_str().unwrap_or("")),
+                    AccountBrowse::Playlists=>Some(with_art(link(format!("spotify:playlist:{}",row["id"].as_str()?),row["name"].as_str()?,row["owner"]["display_name"].as_str().unwrap_or(""))?,row["images"][0]["url"].as_str())),
+                    AccountBrowse::Albums=>spotify_album(&row["album"]),
+                    AccountBrowse::AlbumItems=>spotify_track(row),
                     AccountBrowse::Favorites=>spotify_track(&row["track"]),
                     AccountBrowse::PlaylistItems=>spotify_track(row.get("item").or_else(||row.get("track")).unwrap_or(&Value::Null)),
                     AccountBrowse::Search=>spotify_track(row),
@@ -206,6 +301,8 @@ impl ServiceAccount {
             let next=(page["next"].is_string()&&start+limit<=10000).then(||(start+limit).to_string());
             return Ok(AccountPage{items,next});
         }
+        // YouTube Data API has no saved music-albums collection.
+        if matches!(kind,AccountBrowse::Albums|AccountBrowse::AlbumItems){return Ok(AccountPage{items:vec![],next:None});}
         let mut parameters=vec![("part","snippet"),("maxResults","50")];
         if let Some(cursor)=cursor{
             if cursor.len()>1024{return Err(invalid());}parameters.push(("pageToken",cursor));
@@ -217,20 +314,22 @@ impl ServiceAccount {
             AccountBrowse::PlaylistItems=>{
                 parse_service_link(format!("https://www.youtube.com/playlist?list={parent}"))?;
                 parameters.push(("playlistId",parent));"playlistItems"
-            }
+            },
+            AccountBrowse::Albums|AccountBrowse::AlbumItems=>return Ok(AccountPage{items:vec![],next:None}),
         };
         let data=get_json(self.provider,&token,path,&parameters).await?;
         let rows=data["items"].as_array().ok_or_else(||fail("Provider returned no library page."))?;
         let items=rows.iter().take(PAGE).filter_map(|row|{
             let title=row["snippet"]["title"].as_str()?;
             let author=row["snippet"]["channelTitle"].as_str().unwrap_or("");
-            if kind==AccountBrowse::Playlists{return youtube_playlist(row["id"].as_str()?,title,author);}
+            let artwork=row["snippet"]["thumbnails"]["medium"]["url"].as_str().or_else(||row["snippet"]["thumbnails"]["default"]["url"].as_str());
+            if kind==AccountBrowse::Playlists{return Some(with_art(youtube_playlist(row["id"].as_str()?,title,author)?,artwork));}
             let id=match kind{
                 AccountBrowse::Search=>row["id"]["videoId"].as_str(),
                 AccountBrowse::PlaylistItems=>row["snippet"]["resourceId"]["videoId"].as_str(),
                 _=>row["id"].as_str()
             }?;
-            link(format!("https://www.youtube.com/watch?v={id}"),title,author)
+            Some(with_art(link(format!("https://www.youtube.com/watch?v={id}"),title,author)?,artwork))
         }).collect();
         Ok(AccountPage{items,next:data["nextPageToken"].as_str().map(str::to_owned)})
     }
@@ -247,7 +346,14 @@ impl ServiceAccount {
     }
     pub fn browse(&self,kind:AccountBrowse,query:String,parent:String,cursor:Option<String>)->Result<AccountPage,CoreError>{
         if query.len()>512||parent.len()>128||cursor.as_ref().is_some_and(|c|c.len()>1024){return Err(invalid());}
-        subsonic::runtime()?.block_on(async{
+        if kind!=AccountBrowse::Search{
+            if let Some((_,_,_,_,page))=self.pages.lock().unwrap_or_else(|e|e.into_inner()).iter().find(|(k,p,c,t,_)|
+                *k==kind&&p==&parent&&c==&cursor&&t.elapsed()<Duration::from_secs(120)){
+                return Ok(page.clone());
+            }
+        }
+        let revision=self.revision.load(std::sync::atomic::Ordering::Relaxed);
+        let page=subsonic::runtime()?.block_on(async{
             match &self.backend{
                 Backend::OAuth{..}=>self.browse_oauth(kind,&query,&parent,cursor.as_deref()).await,
                 Backend::YoutubeCookie(api)=>{
@@ -258,7 +364,9 @@ impl ServiceAccount {
                     let operation=async{
                         let items=match kind{
                             AccountBrowse::Favorites=>api.liked_songs().await.map_err(|_|fail("YouTube Music rejected the session. Sign in again."))?.into_iter().filter_map(youtube_track).collect(),
-                            AccountBrowse::Playlists=>api.library_playlists().await.map_err(|_|fail("YouTube Music rejected the session. Sign in again."))?.into_iter().filter_map(|p|youtube_playlist(&p.id,&p.title,p.author.as_deref().unwrap_or(""))).collect(),
+                            AccountBrowse::Playlists=>api.library_playlists().await.map_err(|_|fail("YouTube Music rejected the session. Sign in again."))?.into_iter().filter_map(yt_playlist).collect(),
+                            AccountBrowse::Albums=>api.library_albums().await.map_err(|_|fail("YouTube Music could not load saved albums."))?.into_iter().filter_map(yt_album).collect(),
+                            AccountBrowse::AlbumItems=>Vec::new(),
                             AccountBrowse::Search=>api.search_songs_with(&query,false).await.map_err(|_|fail("YouTube Music rejected the session. Sign in again."))?.into_iter().filter_map(youtube_track).collect(),
                             AccountBrowse::PlaylistItems=>api.playlist(&parent).await.map_err(|_|fail("YouTube Music rejected the session. Sign in again."))?.tracks.into_iter().filter_map(youtube_track).collect(),
                         };
@@ -267,7 +375,53 @@ impl ServiceAccount {
                     tokio::time::timeout(Duration::from_secs(25),operation).await.map_err(|_|fail("YouTube Music timed out."))?
                 }
             }
-        })
+        })?;
+        if kind!=AccountBrowse::Search{
+            let mut pages=self.pages.lock().unwrap_or_else(|e|e.into_inner());
+            if revision!=self.revision.load(std::sync::atomic::Ordering::Relaxed){return Ok(page);}
+            pages.retain(|(k,p,c,t,_)|t.elapsed()<Duration::from_secs(120)&&!(*k==kind&&p==&parent&&c==&cursor));
+            if pages.len()>=24{pages.remove(0);}
+            pages.push((kind,parent,cursor,Instant::now(),page.clone()));
+        }
+        Ok(page)
+    }
+
+    /// First provider feed page, kept separate from saved library sections.
+    pub fn home_feed(&self)->Result<Vec<AccountShelf>,CoreError>{
+        if let Some((_,shelves))=self.feed.lock().unwrap_or_else(|e|e.into_inner()).as_ref().filter(|(t,_)|t.elapsed()<Duration::from_secs(120)){
+            return Ok(shelves.clone());
+        }
+        let revision=self.revision.load(std::sync::atomic::Ordering::Relaxed);
+        let shelves=subsonic::runtime()?.block_on(async{
+            match &self.backend{
+                Backend::YoutubeCookie(api)=>{
+                    let value=tokio::time::timeout(Duration::from_secs(25),api.execute("browse",ytmusic::Client::Music,serde_json::json!({"browseId":"FEmusic_home"})))
+                        .await.map_err(|_|fail("YouTube Music feed timed out."))?
+                        .map_err(|_|fail("YouTube Music could not load its home feed."))?;
+                    Ok::<_,CoreError>(youtube_home(&value))
+                },
+                Backend::OAuth{..} if self.provider==PublicProvider::Spotify=>{
+                    let token=self.access().await?;
+                    let value=get_json(self.provider,&token,"me/player/recently-played",&[("limit","20")]).await?;
+                    let mut seen=std::collections::HashSet::new();
+                    let items=value["items"].as_array().into_iter().flatten().filter_map(|row|spotify_track(&row["track"]))
+                        .filter(|row|seen.insert(row.id.clone())).collect::<Vec<_>>();
+                    Ok(if items.is_empty(){vec![]}else{vec![AccountShelf{title:"Recently played".into(),items}]})
+                },
+                _=>Ok(vec![]),
+            }
+        })?;
+        let mut cache=self.feed.lock().unwrap_or_else(|e|e.into_inner());
+        if revision==self.revision.load(std::sync::atomic::Ordering::Relaxed){
+            *cache=Some((Instant::now(),shelves.clone()));
+        }
+        Ok(shelves)
+    }
+
+    pub fn refresh_library(&self){
+        self.revision.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+        self.pages.lock().unwrap_or_else(|e|e.into_inner()).clear();
+        *self.feed.lock().unwrap_or_else(|e|e.into_inner())=None;
     }
 }
 /// Restore an explicitly remembered OAuth account; the host supplies its
@@ -308,12 +462,30 @@ pub fn connect_youtube_cookie(cookie:String,account_index:u32)->Result<Arc<Servi
         tokio::time::timeout(Duration::from_secs(25),api.profile()).await
     }).map_err(|_|fail("YouTube Music login timed out."))?.map_err(|_|fail("YouTube Music did not accept the Cookie header."))?;
     if profile.name.is_empty(){return Err(invalid());}
-    Ok(Arc::new(ServiceAccount{provider:PublicProvider::Youtube,backend:Backend::YoutubeCookie(api),name:profile.name}))
+    Ok(Arc::new(ServiceAccount{provider:PublicProvider::Youtube,backend:Backend::YoutubeCookie(api),name:profile.name,pages:Mutex::new(Vec::new()),feed:Mutex::new(None),refresh:tokio::sync::Mutex::new(()),revision:std::sync::atomic::AtomicU64::new(0)}))
 }
 
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn home_parser_preserves_shelf_and_rejects_invalid_ids(){
+        let card=|id:&str|serde_json::json!({"musicTwoRowItemRenderer":{
+            "title":{"runs":[{"text":"Example"}]},
+            "subtitle":{"runs":[{"text":"Artist"}]},
+            "navigationEndpoint":{"watchEndpoint":{"videoId":id}}
+        }});
+        let value=serde_json::json!({"musicCarouselShelfRenderer":{
+            "header":{"musicCarouselShelfBasicHeaderRenderer":{"title":{"runs":[{"text":"Quick picks"}]}}},
+            "contents":[card("abcdefghijk"),card("abcdefghijk"),card("bad")]
+        }});
+        let shelves=youtube_home(&value);
+        assert_eq!(shelves.len(),1);
+        assert_eq!(shelves[0].title,"Quick picks");
+        assert_eq!(shelves[0].items.len(),1);
+        assert_eq!(shelves[0].items[0].id,"abcdefghijk");
+        assert!(public_artwork("https://i.ytimg.com/example.jpg").is_some());
+        assert!(public_artwork("https://ytimg.com.evil.example/image").is_none());
+    }
     #[test]fn callbacks_reject_wrong_origin_state_duplicate_and_errors(){
         assert_eq!(callback_code("sonora-mobile://account/spotify?state=ok&code=test",SPOTIFY_REDIRECT,"ok").unwrap(),"test");
         for raw in ["sonora-mobile://account/other?state=ok&code=test","sonora-mobile://account/spotify?state=no&code=test","sonora-mobile://account/spotify?state=ok&code=a&code=b","sonora-mobile://account/spotify?state=ok&error=denied"]{assert!(callback_code(raw,SPOTIFY_REDIRECT,"ok").is_err());}
