@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -27,7 +28,7 @@ import io.github.tlno25.sonora.core.ServiceLink
  * The official App Remote SDK controls the installed Spotify app. No access tokens,
  * web login credentials or media URLs pass through the native local playback engine.
  */
-private class SpotifyRemote(private val context: Context) {
+internal class SpotifyRemote(private val context: Context) {
     private var remote: SpotifyAppRemote? = null
     private var subscription: Subscription<PlayerState>? = null
     private val main = Handler(Looper.getMainLooper())
@@ -39,6 +40,13 @@ private class SpotifyRemote(private val context: Context) {
 
     fun connect(client: String, link: ServiceLink, onPlayback: () -> Unit) {
         if (busy) return
+        if (connected && remote != null) {
+            onPlayback()
+            remote?.playerApi?.play("spotify:${link.kind}:${link.id}")?.setErrorCallback {
+                main.post { message = "Spotify could not play this item. Check your account and restrictions." }
+            }
+            return
+        }
         if (!client.matches(Regex("[0-9a-fA-F]{32}"))) {
             message = "Enter your registered Spotify Client ID."
             return
@@ -93,6 +101,13 @@ private class SpotifyRemote(private val context: Context) {
         }, 60_000)
     }
 
+    fun pause() {
+        remote?.playerApi?.pause()?.setErrorCallback { main.post { message = "Spotify rejected the playback action." } }
+    }
+    fun seek(position: Long) {
+        if (state?.playbackRestrictions?.canSeek != true) return
+        remote?.playerApi?.seekTo(position)?.setErrorCallback { main.post { message = "Spotify rejected the seek." } }
+    }
     fun toggle() {
         val player = remote?.playerApi ?: return
         val snapshot = state ?: return
@@ -170,5 +185,66 @@ internal fun SpotifyRemoteControls(link: ServiceLink, lifecycleOwner: LifecycleO
             TextButton(onClick = { remote.disconnect() }) { Text(stringResource(R.string.sonora_disconnect_controller_72582)) }
         }
         remote.message?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+    }
+}
+
+
+@Composable
+internal fun SpotifyWorkspacePlayer(
+    link: ServiceLink, remote: SpotifyRemote, expanded: Boolean, onExpand: () -> Unit,
+    onRetry: () -> Unit, onDismiss: () -> Unit
+) {
+    val state = remote.state
+    val duration = state?.track?.duration ?: 0L
+    val title = state?.track?.name ?: link.title
+    val artist = state?.track?.artist?.name ?: link.subtitle
+    val coverMatches = state == null || state.track?.uri == "spotify:${link.kind}:${link.id}"
+    var drag by remember(link.id) { mutableStateOf<Float?>(null) }
+    var position by remember(state) { mutableLongStateOf(state?.playbackPosition ?: 0L) }
+    LaunchedEffect(state) {
+        if (state != null && !state.isPaused) {
+            while (true) {
+                kotlinx.coroutines.delay(250)
+                position = (position + 250L).coerceAtMost(duration)
+            }
+        }
+    }
+    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (expanded) {
+                Text("Spotify", style = MaterialTheme.typography.labelMedium)
+                if (coverMatches) StreamCover(link, 144) else CoverArtwork(null, Modifier.size(144.dp))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (!expanded) {
+                    if (coverMatches) StreamCover(link, 44) else CoverArtwork(null, Modifier.size(44.dp))
+                }
+                Column(Modifier.weight(1f).padding(horizontal = 8.dp).clickable { onExpand() }) {
+                    Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                    Text(listOf(artist, "Spotify").filter { it.isNotBlank() }.joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (remote.connected && state != null) {
+                    TransportButton(R.drawable.sonora_skip_back, "Previous", state.playbackRestrictions?.canSkipPrev == true) { remote.previous() }
+                    TransportButton(if (state.isPaused) R.drawable.sonora_play_filled else R.drawable.sonora_pause_filled,
+                        if (state.isPaused) "Play" else "Pause") { remote.toggle() }
+                    TransportButton(R.drawable.sonora_skip_forward, "Next", state.playbackRestrictions?.canSkipNext == true) { remote.next() }
+                } else if (remote.busy) {
+                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                } else {
+                    TextButton(onClick = onRetry) { Text(sonoraLabel("Play")) }
+                }
+                TextButton(onClick = onDismiss) { Text("×") }
+            }
+            if (duration > 0) {
+                Slider(value = drag ?: position.toFloat().coerceIn(0f, duration.toFloat()),
+                    onValueChange = { drag = it },
+                    onValueChangeFinished = { drag?.let { remote.seek(it.toLong()) }; drag = null },
+                    valueRange = 0f..duration.toFloat(),
+                    enabled = state?.playbackRestrictions?.canSeek == true, modifier = Modifier.height(28.dp))
+            }
+            remote.message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        }
     }
 }

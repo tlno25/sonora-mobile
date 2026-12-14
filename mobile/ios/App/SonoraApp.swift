@@ -828,9 +828,14 @@ struct LibraryView: View {
     @State private var importing = false
     @State private var query = ""
     @State private var browse = "Home"
+    @State private var pageHistory: [String] = []
     @State private var streamingSource: PublicProvider?
     @State private var localOnly = false
     @State private var serviceLink: ServiceLink?
+    @State private var spotifyLink: ServiceLink?
+    @State private var spotifyExpanded = false
+    @AppStorage("sonora.spotify.clientID") private var spotifyClientID = ""
+    @Environment(\.openURL) private var openProviderURL
     private var includeLocal: Bool { streamingSource == nil }
     private var connectedProviders: [PublicProvider] {
         [.youtube, .spotify].filter { serviceAccounts.sessions[$0] != nil }
@@ -941,7 +946,34 @@ struct LibraryView: View {
         if let id = selectedPlaylist, let playlist = library.playlists.first(where: { $0.id == id }) { return playlist.name }
         return NSLocalizedString(browse, comment: "Library page")
     }
+    private func closeSpotify() {
+        spotify.pause()
+        if spotify.busy { spotify.disconnect() }
+        spotifyLink = nil
+        spotifyExpanded = false
+    }
+
+    private func openStreaming(_ link: ServiceLink) {
+        if link.provider == .spotify {
+            guard !spotify.busy else { return }
+            library.setPlaying(false)
+            spotifyLink = link
+            spotify.authorize(clientID: spotifyClientID, link: link, pauseNative: { library.setPlaying(false) })
+        } else {
+            closeSpotify()
+            library.setPlaying(false)
+            if var components = URLComponents(string: link.canonicalUrl) {
+                components.host = "music.youtube.com"
+                if let url = components.url { openProviderURL(url) }
+            }
+        }
+    }
+
     private func navigate(_ page: String) {
+        if browse != page {
+            pageHistory.append(browse)
+            if pageHistory.count > 32 { pageHistory.removeFirst() }
+        }
         selectedPlaylist = nil
         selectedGroup = nil
         browse = page
@@ -950,6 +982,15 @@ struct LibraryView: View {
         }
         if page != "Search" { query = "" }
     }
+    private var canGoBack: Bool { !pageHistory.isEmpty || selectedGroup != nil || selectedPlaylist != nil }
+    private func goBack() {
+        if selectedGroup != nil || selectedPlaylist != nil {
+            selectedGroup = nil; selectedPlaylist = nil; query = ""
+        } else if let previous = pageHistory.popLast() {
+            browse = previous; query = ""; streamingSource = nil; localOnly = false
+        }
+    }
+
     private var sidebar: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 4) {
@@ -962,6 +1003,7 @@ struct LibraryView: View {
                 ForEach(["Songs","Albums","Artists","Favorites","Playlists"], id: \.self) { page in
                     SonoraNavButton(title: page, icon: ["Songs":"music","Albums":"disc-3","Artists":"user-round","Favorites":"heart","Playlists":"list-music"][page] ?? "music",
                         selected: browse == page && selectedPlaylist == nil) { navigate(page) }
+                        .accessibilityIdentifier("sidebar-\(page.lowercased())")
                 }
                 HStack {
                     Text("Playlists").font(.caption.weight(.semibold)).foregroundStyle(palette.muted)
@@ -981,7 +1023,7 @@ struct LibraryView: View {
 
     private var libraryList: some View {
             List {
-                if browse == "Search" || isLibraryPage || browse == "Recents" {
+                if browse == "Search" || (isLibraryPage && browse != "Library") || browse == "Recents" {
                     HStack(spacing: 10) {
                         SonoraIcon(name: "search").foregroundStyle(palette.muted)
                         TextField("Search music", text: $query)
@@ -992,20 +1034,20 @@ struct LibraryView: View {
                         }
                     }
                 }
-                if isLibraryPage && sizeClass != .regular {
-                Section {
-                    Picker("Library", selection: Binding(get: { browse }, set: { navigate($0) })) {
-                        ForEach(["Songs", "Albums", "Artists", "Favorites", "Playlists"], id: \.self) { Text(LocalizedStringKey($0)).tag($0) }
-                    }.pickerStyle(.segmented)
-                    if let selectedGroup {
-                        Button { self.selectedGroup = nil } label: {
-                            Label(selectedGroup.name, systemImage: "chevron.left")
+                if browse == "Library" {
+                    Section {
+                        ForEach(["Songs","Albums","Artists","Favorites","Playlists","Recents"], id: \.self) { page in
+                            let icon = ["Songs":"music","Albums":"disc-3","Artists":"user-round","Favorites":"heart","Playlists":"list-music","Recents":"history"][page] ?? "music"
+                            Button { navigate(page) } label: {
+                                HStack {
+                                    SonoraIcon(name: icon)
+                                    Text(LocalizedStringKey(page))
+                                    Spacer()
+                                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }.buttonStyle(.plain).accessibilityIdentifier("library-\(page.lowercased())")
                         }
                     }
-                }
-                }
-                if sizeClass == .regular, let selectedGroup {
-                    Button { self.selectedGroup = nil } label: { Label(selectedGroup.name, systemImage: "chevron.left") }
                 }
                 if supportsStreaming && !connectedProviders.isEmpty {
                     ScrollView(.horizontal) {
@@ -1021,32 +1063,52 @@ struct LibraryView: View {
                         }
                     }.scrollIndicators(.hidden)
                 }
-                if browse == "Home" {
+                if browse == "Home", !serviceAccounts.restoring.isEmpty, connectedProviders.isEmpty {
+                    ProgressView()
+                }
+                if browse == "Home", !serviceAccounts.restoreFailed.isEmpty {
+                    Button("Saved account could not reconnect. Try again or sign in.") { showRemote = true }
+                }
+                if browse == "Home", !library.loading, library.tracks.isEmpty, connectedProviders.isEmpty, serviceAccounts.restoring.isEmpty {
                     Section {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text("Your music").font(.largeTitle.bold())
-                            Text(library.loading ? "Loading library…" : (library.tracks.isEmpty && connectedProviders.isEmpty ? "Import music to start listening." : "One library. All your music."))
-                                .foregroundStyle(palette.muted)
-                            if includeLocal { HStack(spacing: 8) {
-                                Button { navigate("Songs") } label: { Label("\(library.tracks.count) songs", systemImage: "music.note") }
-                                    .disabled(library.loading)
-                                    .accessibilityIdentifier("home-song-count")
-                                    .accessibilityValue(String(library.tracks.count))
-                                Button { navigate("Favorites") } label: { Label("\(library.favorites.count) favorites", systemImage: "heart") }
-                            }.buttonStyle(.bordered) }
-                            Button { navigate("Recents") } label: { Label("Recently played", systemImage: "clock") }
-                            Button { navigate("Services") } label: { Label("Connect a music service", systemImage: "radio") }
-                        }.padding(.vertical, 16)
+                        Text("Import music to start listening.").foregroundStyle(.secondary)
+                        Button("Connect a music service") { showRemote = true }
                     }
                 }
                 if supportsStreaming {
                     ForEach(streamProviders, id: \.self) { provider in
                         if let account = serviceAccounts.sessions[provider] {
                             StreamingWorkspace(provider: provider, session: account, page: browse, query: query,
-                                onPlay: { link in library.setPlaying(false); serviceLink = link; showServices = true },
+                                onPlay: openStreaming,
                                 onManage: { showRemote = true },
                                 onBrowse: { page in streamingSource = provider; localOnly = false; navigate(page) })
                                 .id("\(ObjectIdentifier(account)):\(browse)")
+                        }
+                    }
+                }
+                if includeLocal && browse == "Home", !library.tracks.isEmpty {
+                    let picks = Array((homeRecent + Array(library.tracks.prefix(8))).reduce(into: [LocalTrack]()) { result, track in
+                        if !result.contains(where: { $0.id == track.id }) { result.append(track) }
+                    }.prefix(6))
+                    Section {
+                        ForEach(picks, id: \.id) { track in
+                            Button { library.play(track, in: picks) } label: {
+                                HStack(spacing: 12) {
+                                    LocalCover(directory: library.artworkDirectory, trackID: track.id, size: 44)
+                                    VStack(alignment: .leading) {
+                                        Text(track.title).foregroundStyle(.primary).lineLimit(1)
+                                        Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    }
+                                    Spacer()
+                                    SonoraIcon(name: "play-filled")
+                                }
+                            }.buttonStyle(.plain)
+                        }
+                    } header: {
+                        HStack {
+                            Text("Quick picks").accessibilityIdentifier("home-music")
+                            Spacer()
+                            Button("See all") { navigate("Songs") }
                         }
                     }
                 }
@@ -1095,7 +1157,7 @@ struct LibraryView: View {
                         Label("All songs", systemImage: selectedPlaylist == nil ? "checkmark.circle.fill" : "music.note.list")
                     }
                     ForEach(library.playlists, id: \.id) { playlist in
-                        Button { streamingSource = nil; browse = "Songs"; selectedGroup = nil; selectedPlaylist = playlist.id } label: {
+                        Button { navigate("Songs"); streamingSource = nil; selectedPlaylist = playlist.id } label: {
                             Label(playlist.name, systemImage: selectedPlaylist == playlist.id ? "checkmark.circle.fill" : "music.note.list")
                         }
                          .swipeActions {
@@ -1114,7 +1176,7 @@ struct LibraryView: View {
                     }
                     if library.recentIDs.isEmpty { Text("No recent local playback.").foregroundStyle(.secondary) }
                 }
-                if includeLocal && browse != "Services" && browse != "Playlists" && browse != "Home" {
+                if includeLocal && !["Services","Playlists","Home","Library"].contains(browse) {
                 if library.loading { ProgressView() }
                 if !library.loading && library.tracks.isEmpty && streamProviders.isEmpty {
                     ContentUnavailableView("No music", systemImage: "music.note",
@@ -1227,7 +1289,7 @@ struct LibraryView: View {
         NavigationStack {
             HStack(spacing: 0) {
                 if sizeClass == .regular { sidebar; Divider() }
-                libraryList
+                libraryList.id("\(browse):\(selectedPlaylist ?? ""):\(selectedGroup?.name ?? "")")
                 if sizeClass == .regular && showQueueSidebar {
                     Divider()
                     QueueSidebar(library: library, onClose: { showQueueSidebar = false })
@@ -1270,6 +1332,12 @@ struct LibraryView: View {
                 }
             } message: { _ in Text("Songs will remain in your library.") }
             .toolbar {
+                if canGoBack {
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        Button(action: goBack) { SonoraIcon(name: "chevron-left") }.accessibilityLabel("Back")
+                    }
+                }
+
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button {
                         if sizeClass == .regular { showQueueSidebar.toggle() }
@@ -1284,6 +1352,9 @@ struct LibraryView: View {
                 RemoteLibraryView(model: remote, library: library, accounts: serviceAccounts, spotify: spotify, onLibrary: { provider in
                     showRemote = false
                     streamingSource = provider; localOnly = false; navigate("Home")
+                }, onPlay: { link in
+                    showRemote = false
+                    openStreaming(link)
                 })
             }
             .sheet(isPresented: $showQueueSheet) { PlayingQueueView(library: library) }
@@ -1332,6 +1403,23 @@ struct LibraryView: View {
                 }
             }
             .fullScreenCover(isPresented: $showPlayer) { NowPlayingView(library: library) }
+            .fullScreenCover(isPresented: $spotifyExpanded) {
+                NavigationStack {
+                    if let link = spotifyLink {
+                        VStack {
+                            Spacer()
+                            SpotifyWorkspacePlayer(link: link, remote: spotify, expanded: true, onExpand: {},
+                                onRetry: { openStreaming(link) }, onDismiss: closeSpotify)
+                            Spacer()
+                        }.padding()
+                        .navigationTitle("Now playing")
+                        .toolbar { Button("Done") { spotifyExpanded = false } }
+                    }
+                }
+            }
+            .onChange(of: library.playing) { _, playing in
+                if playing && spotifyLink != nil { closeSpotify() }
+            }
             .safeAreaInset(edge: .bottom, spacing: 6) {
                 VStack(spacing: 8) {
                     playerControls
@@ -1348,7 +1436,10 @@ struct LibraryView: View {
             .alert("Sonora", isPresented: Binding(get: { library.failure != nil }, set: { if !$0 { library.failure = nil } })) {
                 Button("OK", role: .cancel) { library.failure = nil }
             } message: { Text(library.failure ?? "") }
-        }.onOpenURL { spotify.handleURL($0) }
+        }
+            .task { await serviceAccounts.restore(.youtube) }
+            .task { await serviceAccounts.restore(.spotify) }
+            .onOpenURL { spotify.handleURL($0) }
             .onChange(of: scenePhase) { _, phase in spotify.phaseChanged(phase) }
             .environment(\.sonoraArtworkColors, artworkColors)
             .environment(\.sonoraIconPack, iconPack)
@@ -1356,7 +1447,10 @@ struct LibraryView: View {
     }
 
     @ViewBuilder private var playerControls: some View {
-        if let track = library.current {
+        if let link = spotifyLink {
+            SpotifyWorkspacePlayer(link: link, remote: spotify, expanded: false,
+                onExpand: { spotifyExpanded = true }, onRetry: { openStreaming(link) }, onDismiss: closeSpotify)
+        } else if let track = library.current {
             VStack(spacing: 0) {
                 HStack(spacing: 4) {
                     Button { showPlayer = true } label: {

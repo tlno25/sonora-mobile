@@ -14,18 +14,24 @@ final class WorkspaceTests: XCTestCase {
         app.launchArguments = ["--sonora-ui-fixture", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launchEnvironment = ["SONORA_UI_FIXTURE": "1"]
         app.launch()
-        XCTAssertTrue(app.staticTexts["Your music"].waitForExistence(timeout: 60), app.debugDescription)
-        let songs = app.buttons["home-song-count"].firstMatch
-        XCTAssertTrue(songs.waitForExistence(timeout: 30), app.debugDescription)
-        // Wait for the real Rust-backed fixture, not a text substring that
-        // happens to be visible elsewhere. CI simulator cold starts vary.
-        let ready = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "enabled == true AND (value == %@ OR label == %@)", "3", "3 songs"), object: songs)
-        let readiness = XCTWaiter.wait(for: [ready], timeout: 90)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 60), app.debugDescription)
+        let music = app.descendants(matching: .any).matching(identifier: "home-music").firstMatch
+        XCTAssertTrue(music.waitForExistence(timeout: 90), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["Your music"].exists)
         screenshot("home")
-        XCTAssertEqual(readiness, .completed, app.debugDescription)
-
-        songs.tap()
+        let library = app.buttons["open-library"].firstMatch
+        if library.exists {
+            library.tap()
+            XCTAssertTrue(app.navigationBars["Library"].waitForExistence(timeout: 30), app.debugDescription)
+            screenshot("library")
+            let songs = app.buttons["library-songs"].firstMatch
+            XCTAssertTrue(songs.waitForExistence(timeout: 10))
+            songs.tap()
+        } else {
+            let songs = app.buttons["sidebar-songs"].firstMatch
+            XCTAssertTrue(songs.waitForExistence(timeout: 30), app.debugDescription)
+            songs.tap()
+        }
         XCTAssertTrue(app.navigationBars["Songs"].waitForExistence(timeout: 30), app.debugDescription)
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Ocean Signals")).firstMatch.waitForExistence(timeout: 30), app.debugDescription)
         screenshot("songs")

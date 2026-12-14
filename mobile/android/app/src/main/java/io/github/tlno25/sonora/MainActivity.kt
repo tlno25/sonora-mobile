@@ -6,6 +6,8 @@ import android.content.ComponentName
 import android.os.Bundle
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,6 +34,7 @@ import androidx.media3.session.SessionToken
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.draw.rotate
 import com.google.common.util.concurrent.ListenableFuture
 import io.github.tlno25.sonora.core.LocalTrack
 import io.github.tlno25.sonora.core.listFavoriteIds
@@ -130,6 +133,11 @@ class MainActivity : ComponentActivity() {
         var editingFavorites by remember { mutableStateOf(false) }
         var favorites by remember { mutableStateOf<Set<String>>(emptySet()) }
         var browse by remember { mutableStateOf("Home") }
+        val pageHistory = remember { mutableStateListOf<String>() }
+        LaunchedEffect(Unit) {
+            launch { ServiceAccounts.restore(applicationContext, io.github.tlno25.sonora.core.PublicProvider.YOUTUBE) }
+            launch { ServiceAccounts.restore(applicationContext, io.github.tlno25.sonora.core.PublicProvider.SPOTIFY) }
+        }
         var source by remember { mutableStateOf<io.github.tlno25.sonora.core.PublicProvider?>(null) }
         var localOnly by remember { mutableStateOf(false) }
         val connectedProviders = ServiceAccounts.sessions.keys.sortedBy { it.name }
@@ -158,6 +166,46 @@ class MainActivity : ComponentActivity() {
         var removePlaylist by remember { mutableStateOf<LocalPlaylist?>(null) }
         var current by remember { mutableStateOf(player.currentMediaItem) }
         var playing by remember { mutableStateOf(player.playWhenReady && player.playbackState != Player.STATE_ENDED) }
+        val spotifyPlayer = remember { SpotifyRemote(this@MainActivity) }
+        var spotifyLink by remember { mutableStateOf<io.github.tlno25.sonora.core.ServiceLink?>(null) }
+        var spotifyExpanded by remember { mutableStateOf(false) }
+        var handoffError by remember { mutableStateOf<String?>(null) }
+        fun closeSpotify() {
+            spotifyPlayer.pause()
+            if (spotifyPlayer.busy) spotifyPlayer.disconnect()
+            spotifyLink = null; spotifyExpanded = false
+        }
+        fun openStreaming(link: io.github.tlno25.sonora.core.ServiceLink) {
+            handoffError = null
+            if (link.provider == io.github.tlno25.sonora.core.PublicProvider.SPOTIFY) {
+                if (spotifyPlayer.busy) return
+                player.pause()
+                playing = false
+                spotifyLink = link
+                val client = getSharedPreferences("spotify_remote", MODE_PRIVATE).getString("clientId", "").orEmpty()
+                spotifyPlayer.connect(client, link) { player.pause() }
+            } else {
+                // YouTube's official application owns playback; do not hide an
+                // embedded video player or extract an audio-only stream.
+                closeSpotify()
+                player.pause()
+                try {
+                    val url = Uri.parse(link.canonicalUrl).buildUpon().authority("music.youtube.com").build()
+                    startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, url))
+                } catch (_: Exception) { handoffError = "No application could open YouTube Music." }
+            }
+        }
+        LaunchedEffect(playing) {
+            if (playing && spotifyLink != null) closeSpotify()
+        }
+        DisposableEffect(spotifyPlayer) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP && spotifyPlayer.connected) spotifyPlayer.disconnect()
+            }
+            lifecycle.addObserver(observer)
+            onDispose { lifecycle.removeObserver(observer); spotifyPlayer.disconnect() }
+        }
+
         var loading by remember { mutableStateOf(true) }
         var failure by remember { mutableStateOf<String?>(null) }
         var position by remember { mutableLongStateOf(0) }
@@ -400,6 +448,10 @@ class MainActivity : ComponentActivity() {
             recents.mapNotNull { byId[it] }.take(6)
         }
         fun navigate(page: String) {
+            if (browse != page) {
+                pageHistory.add(browse)
+                if (pageHistory.size > 32) pageHistory.removeAt(0)
+            }
             selectedPlaylist = null
             group = null
             browse = page
@@ -408,6 +460,17 @@ class MainActivity : ComponentActivity() {
             }
             if (page != "Search") filter = ""
         }
+        fun backPage() {
+            if (selectedPlaylist != null || group != null) {
+                selectedPlaylist = null; group = null; filter = ""
+            } else if (pageHistory.isNotEmpty()) {
+                browse = pageHistory.removeAt(pageHistory.lastIndex)
+                filter = ""; source = null; localOnly = false
+            }
+        }
+        val canGoBack = pageHistory.isNotEmpty() || selectedPlaylist != null || group != null
+        BackHandler(enabled = canGoBack && !showServices && accountProvider == null && !showRemote && !showSettings && !expanded && !showQueue) { backPage() }
+        val listState = key(browse, selectedPlaylist, group) { rememberLazyListState() }
         val libraryPage = browse !in listOf("Home", "Search", "Services", "Recents")
         val navItems = listOf("Home" to R.drawable.sonora_house, "Search" to R.drawable.sonora_search, "Recents" to R.drawable.sonora_history,
             "Songs" to R.drawable.sonora_music, "Albums" to R.drawable.sonora_disc_3,
@@ -436,7 +499,7 @@ class MainActivity : ComponentActivity() {
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(12.dp, 18.dp, 12.dp, 4.dp))
                                 NavigationDrawerItem(label = { Text(sonoraLabel(label)) }, selected = browse == label && selectedPlaylist == null,
                                     onClick = { navigate(label) }, icon = { SonoraIcon(icon) },
-                                    shape = MaterialTheme.shapes.small, modifier = Modifier.height(44.dp))
+                                    shape = MaterialTheme.shapes.small, modifier = Modifier.height(44.dp).then(if (label == "Songs") Modifier.testTag("navigate-songs") else Modifier))
                             }
                             Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                                 Text(stringResource(R.string.sonora_playlists_dcd0a), style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
@@ -454,23 +517,18 @@ class MainActivity : ComponentActivity() {
                     }
             Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 16.dp)) {
                 Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    if (!wide) SonoraIcon(R.drawable.sonora_brand, modifier = Modifier.padding(end = 6.dp).size(24.dp))
+                    if (canGoBack) TransportButton(R.drawable.sonora_chevron_left, "Back") { backPage() }
+                    else if (!wide) SonoraIcon(R.drawable.sonora_brand, modifier = Modifier.padding(end = 6.dp).size(24.dp))
                     Text(group?.first ?: playlists.firstOrNull { it.id == selectedPlaylist }?.name ?: sonoraLabel(browse),
-                        style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f), maxLines = 1)
+                        style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f).then(if (browse == "Home") Modifier.testTag("home-heading") else Modifier), maxLines = 1)
                     TransportButton(R.drawable.sonora_panel_right_open, "Queue") {
                         if (workspaceWidth >= 900.dp) showQueueSidebar = !showQueueSidebar else showQueue = true
                     }
                     TransportButton(R.drawable.sonora_settings, "Settings") { showSettings = true }
                     TransportButton(R.drawable.sonora_plus, "Import music", enabled = !loading) { open.launch(arrayOf("audio/*")) }
                 }
-                if (browse == "Search" || libraryPage) OutlinedTextField(filter, { filter = it }, modifier = Modifier.fillMaxWidth().testTag("songs-search"),
+                if (browse == "Search" || (libraryPage && browse != "Library")) OutlinedTextField(filter, { filter = it }, modifier = Modifier.fillMaxWidth().testTag("songs-search"),
                     singleLine = true, label = { Text(stringResource(R.string.sonora_search_music_cbf6f)) }, leadingIcon = { SonoraIcon(R.drawable.sonora_search) })
-                if (libraryPage && !wide) androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(navItems.filter { it.first in listOf("Songs","Albums","Artists","Favorites","Playlists") }) { (mode, icon) ->
-                        FilterChip(selected = selectedPlaylist == null && browse == mode, onClick = { navigate(mode) },
-                            label = { Text(sonoraLabel(mode)) }, leadingIcon = { SonoraIcon(icon, modifier = Modifier.size(16.dp)) })
-                    }
-                }
                 if (connectedProviders.isNotEmpty() && browse in listOf("Home","Search","Songs","Favorites","Albums","Playlists")
                     && selectedPlaylist == null && group == null) {
                     androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -491,7 +549,7 @@ class MainActivity : ComponentActivity() {
                     }
                     androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(playlists, key = { it.id }) { playlist ->
-                            FilterChip(selected = selectedPlaylist == playlist.id, onClick = { source = null; selectedPlaylist = playlist.id; browse = "Songs"; group = null }, label = { Text(playlist.name) })
+                            FilterChip(selected = selectedPlaylist == playlist.id, onClick = { navigate("Songs"); source = null; selectedPlaylist = playlist.id }, label = { Text(playlist.name) })
                         }
                     }
                 }
@@ -506,16 +564,24 @@ class MainActivity : ComponentActivity() {
                 }
                 if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                LazyColumn(Modifier.weight(1f)) {
-                    if (browse == "Home") item {
-                        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(stringResource(R.string.sonora_your_music_339f5), modifier = Modifier.testTag("home-heading"), style = MaterialTheme.typography.headlineLarge)
-                            Text(if (loading) "Loading library…" else if (tracks.isEmpty() && connectedProviders.isEmpty()) "Import music to start listening." else "One library. All your music.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (includeLocal) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = { navigate("Songs") }, modifier = Modifier.testTag("navigate-songs")) { Text("${tracks.size} songs") }
-                                OutlinedButton(onClick = { navigate("Favorites") }) { Text("${favorites.size} favorites") }
-                            }
-                            TextButton(onClick = { navigate("Recents") }) { Text(stringResource(R.string.sonora_recently_played_452ec)) }
+                LazyColumn(Modifier.weight(1f), state = listState) {
+                    if (browse == "Library") {
+                        items(navItems.filter { it.first in listOf("Songs","Albums","Artists","Favorites","Playlists","Recents") }) { (page, icon) ->
+                            ListItem(headlineContent = { Text(sonoraLabel(page)) },
+                                leadingContent = { SonoraIcon(icon) },
+                                trailingContent = { SonoraIcon(R.drawable.sonora_chevron_left, modifier = Modifier.size(18.dp).rotate(180f)) },
+                                modifier = Modifier.fillMaxWidth().then(if (page == "Songs") Modifier.testTag("navigate-songs") else Modifier).clickable { navigate(page) })
+                        }
+                    }
+                    if (browse == "Home" && ServiceAccounts.restoring.isNotEmpty() && connectedProviders.isEmpty()) item {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                    if (browse == "Home" && ServiceAccounts.restoreFailed.isNotEmpty()) item {
+                        TextButton(onClick = { showRemote = true }) { Text(stringResource(R.string.workspace_restore_failed)) }
+                    }
+                    if (browse == "Home" && !loading && tracks.isEmpty() && connectedProviders.isEmpty() && ServiceAccounts.restoring.isEmpty()) item {
+                        Column(Modifier.padding(vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(sonoraLabel("Import music to start listening."), color = MaterialTheme.colorScheme.onSurfaceVariant)
                             TextButton(onClick = { navigate("Services") }) { Text(stringResource(R.string.sonora_connect_a_music_service_f5946)) }
                         }
                     }
@@ -523,10 +589,26 @@ class MainActivity : ComponentActivity() {
                         items(streamProviders, key = { "streaming:" + it.name }) { provider ->
                             ServiceAccounts.sessions[provider]?.let { session ->
                                 StreamingWorkspace(provider, session, browse, filter,
-                                    onOpen = { link -> serviceLink = link; player.pause(); showServices = true },
+                                    onOpen = { link -> openStreaming(link) },
                                     onManage = { accountProvider = provider },
                                     onBrowse = { page -> source = provider; localOnly = false; navigate(page) })
                             }
+                        }
+                    }
+                    if (includeLocal && browse == "Home" && tracks.isNotEmpty()) {
+                        val picks = (recentTracks + tracks.take(8)).distinctBy { it.id }.take(6)
+                        item {
+                            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                Text(stringResource(R.string.workspace_quick_picks), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).testTag("home-music"))
+                                TextButton(onClick = { navigate("Songs") }) { Text(stringResource(R.string.sonora_see_all_d7a8c)) }
+                            }
+                        }
+                        items(picks, key = { "pick:" + it.id }) { track ->
+                            ListItem(headlineContent = { Text(track.title, maxLines = 1) },
+                                supportingContent = { Text(track.artist, maxLines = 1) },
+                                leadingContent = { LocalCover(filesDir.absolutePath, track.id) },
+                                trailingContent = { SonoraIcon(R.drawable.sonora_play_filled) },
+                                modifier = Modifier.clickable { playTrack(picks, track) })
                         }
                     }
                     if (includeLocal && browse == "Home" && albumShelves.isNotEmpty()) {
@@ -582,7 +664,7 @@ class MainActivity : ComponentActivity() {
                         }
                         if (recents.isEmpty()) Text(stringResource(R.string.sonora_no_recent_local_playback_b5a43))
                     }
-                    if (includeLocal && browse != "Services" && browse != "Playlists" && browse != "Home") {
+                    if (includeLocal && browse !in listOf("Services", "Playlists", "Home", "Library")) {
                     if (!loading && tracks.isEmpty() && streamProviders.isEmpty()) item { Text(stringResource(R.string.sonora_import_an_audio_file_to_start_listening_ddc9e), modifier = Modifier.padding(vertical = 16.dp)) }
                     if (browse == "Albums" && group != null) item {
                         Column(Modifier.padding(vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -673,7 +755,12 @@ class MainActivity : ComponentActivity() {
                     }
                     }
                 }
-                current?.let { item ->
+                handoffError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                val streamingSelection = spotifyLink
+                if (streamingSelection != null) {
+                    SpotifyWorkspacePlayer(streamingSelection, spotifyPlayer, false,
+                        onExpand = { spotifyExpanded = true }, onRetry = { openStreaming(streamingSelection) }, onDismiss = { closeSpotify() })
+                } else current?.let { item ->
                     Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface,
                         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                         Column(Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
@@ -703,8 +790,9 @@ class MainActivity : ComponentActivity() {
                     NavigationBar(containerColor = MaterialTheme.colorScheme.background) {
                         for ((label, icon) in listOf("Home" to R.drawable.sonora_house, "Search" to R.drawable.sonora_search,
                             "Library" to R.drawable.sonora_library_big, "Services" to R.drawable.sonora_radio)) {
-                            NavigationBarItem(selected = if (label == "Library") libraryPage else browse == label,
-                                onClick = { navigate(if (label == "Library") "Songs" else label) },
+                            NavigationBarItem(selected = if (label == "Library") libraryPage || browse == "Recents" else browse == label,
+                                onClick = { navigate(label) },
+                                modifier = if (label == "Library") Modifier.testTag("open-library") else Modifier,
                                 icon = { SonoraIcon(icon) }, label = { Text(sonoraLabel(label)) })
                         }
                     }
@@ -734,12 +822,26 @@ class MainActivity : ComponentActivity() {
             player.play()
             showRadio = false
         })
+        if (spotifyExpanded) spotifyLink?.let { link ->
+            androidx.compose.ui.window.Dialog(onDismissRequest = { spotifyExpanded = false },
+                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TextButton(onClick = { spotifyExpanded = false }) { Text(sonoraLabel("Now playing")) }
+                        Spacer(Modifier.weight(1f))
+                        SpotifyWorkspacePlayer(link, spotifyPlayer, true, onExpand = {}, onRetry = { openStreaming(link) },
+                            onDismiss = { closeSpotify() })
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
         if (showServices) StreamingServices(lifecycleOwner = this@MainActivity,
             onClose = { showServices = false; serviceLink = null }, onOpenPlayer = { player.pause() }, initialLink = serviceLink)
         accountProvider?.let { provider ->
             ServiceAccountScreen(provider, this@MainActivity, onClose = { accountProvider = null },
                 onLibrary = { accountProvider = null; source = provider; localOnly = false; navigate("Home") },
-                onSelect = { link -> accountProvider = null; serviceLink = link; player.pause(); showServices = true })
+                onSelect = { link -> accountProvider = null; openStreaming(link) })
         }
         if (showSettings) AlertDialog(onDismissRequest = { showSettings = false }, title = { Text(stringResource(R.string.sonora_settings_74a88)) },
             text = {

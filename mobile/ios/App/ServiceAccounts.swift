@@ -6,6 +6,40 @@ import UIKit
 @MainActor
 final class ServiceAccountsModel: ObservableObject {
     @Published var sessions: [PublicProvider: ServiceAccount] = [:]
+    @Published private(set) var restoring: Set<PublicProvider> = []
+    @Published private(set) var restoreFailed: Set<PublicProvider> = []
+    private var attempted: Set<PublicProvider> = []
+
+    func restore(_ provider: PublicProvider) async {
+        guard sessions[provider] == nil, attempted.insert(provider).inserted else { return }
+        restoring.insert(provider)
+        defer { restoring.remove(provider) }
+        let slot = provider == .youtube ? "streaming_youtube" : "streaming_spotify"
+        do {
+            let account = try await Task.detached { () -> ServiceAccount? in
+                guard let credential = try ServerCredentialStore.read(slot: slot) else { return nil }
+                if provider == .youtube, credential.provider == "youtube-cookie",
+                   let index = UInt32(credential.username) {
+                    return try connectYoutubeCookie(cookie: credential.password, accountIndex: index)
+                }
+                guard (provider == .youtube && credential.provider == "google-oauth")
+                    || (provider == .spotify && credential.provider == "spotify-oauth") else { return nil }
+                let account = try restoreServiceAuthorization(provider: provider, clientId: credential.server, refreshToken: credential.password)
+                if let refresh = account.refreshCredential() {
+                    try ServerCredentialStore.save(ServerCredentials(server: credential.server, username: credential.username,
+                        password: refresh, provider: credential.provider), slot: slot)
+                }
+                return account
+            }.value
+            if Task.isCancelled { attempted.remove(provider); return }
+            if sessions[provider] == nil, let account { sessions[provider] = account }
+            restoreFailed.remove(provider)
+        } catch { restoreFailed.insert(provider) }
+    }
+    func didConnect(_ provider: PublicProvider, account: ServiceAccount) {
+        sessions[provider] = account
+        restoreFailed.remove(provider)
+    }
 }
 
 /// System browser authorization. No provider password is collected by Sonora.
@@ -78,6 +112,7 @@ struct ServiceAccountView: View {
     @ObservedObject var spotify: SpotifyRemoteModel
     let pauseNative: () -> Void
     let onLibrary: () -> Void
+    let onPlay: (ServiceLink) -> Void
     @StateObject private var browser = AccountBrowser()
     @AppStorage("sonora.spotify.clientID") private var spotifyClient = ""
     @AppStorage("sonora.google.clientID") private var googleClient = ""
@@ -93,7 +128,6 @@ struct ServiceAccountView: View {
     @State private var results: [ServiceLink] = []
     @State private var next: String?
     @State private var loaded = false
-    @State private var selected: ServiceLink?
     @State private var showGooglePage = false
     private var session: ServiceAccount? { accounts.sessions[provider] }
     private var title: String { provider == .youtube ? "YouTube Music" : "Spotify" }
@@ -101,8 +135,13 @@ struct ServiceAccountView: View {
 
     var body: some View {
         List {
-            if session == nil && savedAccount {
+            if accounts.restoring.contains(provider) {
+                ProgressView("Restoring saved account…")
+            } else if session == nil && savedAccount {
                 Section("Saved account") {
+                    if accounts.restoreFailed.contains(provider) {
+                        Text("Saved account could not reconnect. Try again or sign in.").foregroundStyle(.secondary)
+                    }
                     Button("Reconnect saved account") { Task { await reconnect() } }.disabled(busy)
                     Button("Forget saved account", role: .destructive) { Task { await forget() } }.disabled(busy)
                 }
@@ -115,8 +154,7 @@ struct ServiceAccountView: View {
                         Button("Forget saved account", role: .destructive) { Task { await forget() } }.disabled(busy)
                     }
                     Button("Disconnect", role: .destructive) {
-                        accounts.sessions.removeValue(forKey: provider)
-                        results = []; next = nil; parent = nil; loaded = false
+                        Task { await disconnectAccount() }
                     }.disabled(busy)
                 }
                 Section("Library") {
@@ -137,7 +175,7 @@ struct ServiceAccountView: View {
                     ForEach(Array(results.enumerated()), id: \.offset) { _, row in
                         Button {
                             if row.kind == "playlist" { Task { await browse(.playlistItems, collection: row) } }
-                            else { pauseNative(); selected = row }
+                            else { onPlay(row) }
                         } label: {
                             HStack {
                                 VStack(alignment: .leading) {
@@ -172,6 +210,7 @@ struct ServiceAccountView: View {
                 Section("YouTube Music Cookie") {
                     SecureField("Cookie", text: $cookie).textInputAutocapitalization(.never).autocorrectionDisabled()
                     Stepper("Google account index: \(index)", value: $index, in: 0...7)
+                    Toggle("Remember account on this device", isOn: $rememberAccount).disabled(busy)
                     Button("Connect with Cookie") { Task { await connectCookie() } }.disabled(busy || cookie.isEmpty)
                     Text("Paste a Cookie header from your own signed-in YouTube Music session. It is kept in memory unless you opt in to encrypted storage. Never share it with anyone.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -192,12 +231,8 @@ struct ServiceAccountView: View {
             if busy { ProgressView() }
             if let failure { Text(failure).foregroundStyle(.red) }
         }
+        .disabled(accounts.restoring.contains(provider))
         .navigationTitle(title)
-        .sheet(isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } })) {
-            if let selected {
-                StreamingServices(pauseNative: pauseNative, spotify: spotify, initialLink: selected)
-            }
-        }
         .sheet(isPresented: $showGooglePage) {
             if let url = URL(string: "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F") {
                 ProviderSignInPage(url: url, isPresented: $showGooglePage).ignoresSafeArea()
@@ -212,7 +247,7 @@ struct ServiceAccountView: View {
             do {
                 let path = slot
                 savedAccount = try await Task.detached { try ServerCredentialStore.hasSaved(slot: path) }.value
-                rememberAccount = savedAccount
+                rememberAccount = savedAccount || provider == .youtube
             } catch { failure = "Could not read saved account." }
             if googleClient.isEmpty, let configured = Bundle.main.object(forInfoDictionaryKey: "SonoraGoogleClientID") as? String {
                 googleClient = configured
@@ -221,7 +256,7 @@ struct ServiceAccountView: View {
     }
 
     private func connected(_ account: ServiceAccount) {
-        accounts.sessions[provider] = account
+        accounts.didConnect(provider, account: account)
         loaded = false; results = []; parent = nil; next = nil
     }
     private func persist(_ credential: ServerCredentials?) async {
@@ -273,6 +308,19 @@ struct ServiceAccountView: View {
                 await persistOAuth(account, client: credential.server)
             }
         } catch { failure = "Could not reconnect. Sign in again if the saved account has expired." }
+    }
+
+    private func disconnectAccount() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        let path = slot
+        do {
+            try await Task.detached { try ServerCredentialStore.forget(slot: path) }.value
+            savedAccount = false
+            accounts.sessions.removeValue(forKey: provider)
+            results = []; next = nil; parent = nil; loaded = false
+        } catch { failure = "Could not remove saved account." }
     }
 
     private func forget() async {

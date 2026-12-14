@@ -165,3 +165,7 @@
 "Recaps" = "Recap";
 
 "Open music library" = "音楽ライブラリを開く";
+
+"Restoring saved account…" = "保存したアカウントを復元中…";
+
+"Saved account could not reconnect. Try again or sign in." = "保存したアカウントに再接続できませんでした。もう一度お試しください。";

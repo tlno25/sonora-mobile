@@ -165,3 +165,7 @@
 "Recaps" = "Recaps";
 
 "Open music library" = "Open music library";
+
+"Restoring saved account…" = "Restoring saved account…";
+
+"Saved account could not reconnect. Try again or sign in." = "Saved account could not reconnect. Try again or sign in.";

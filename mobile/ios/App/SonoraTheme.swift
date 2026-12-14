@@ -144,9 +144,10 @@ struct SonoraCompactNav: View {
 
     private var controls: some View {
         HStack(spacing: 4) {
-            SonoraNavButton(title: "Home", icon: "house", selected: selection == "Home" || selection == "Recents", compact: true) { action("Home") }
+            SonoraNavButton(title: "Home", icon: "house", selected: selection == "Home", compact: true) { action("Home") }
             SonoraNavButton(title: "Search", icon: "search", selected: selection == "Search", compact: true) { action("Search") }
-            SonoraNavButton(title: "Library", icon: "library-big", selected: !["Home","Search","Services","Recents"].contains(selection), compact: true) { action("Songs") }
+            SonoraNavButton(title: "Library", icon: "library-big", selected: !["Home","Search","Services"].contains(selection), compact: true) { action("Library") }
+                .accessibilityIdentifier("open-library")
             SonoraNavButton(title: "Services", icon: "radio", selected: selection == "Services", compact: true) { action("Services") }
         }.padding(6).sonoraGlass(radius: 24)
     }

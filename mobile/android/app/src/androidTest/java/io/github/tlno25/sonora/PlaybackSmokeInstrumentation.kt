@@ -105,6 +105,17 @@ class PlaybackSmokeInstrumentation {
         check(runCatching { auth.finish("sonora-mobile://account/spotify?state=wrong&code=fake") }.isFailure)
         check(runCatching { io.github.tlno25.sonora.core.connectYoutubeCookie("PREF=fake",0u) }.isFailure)
         val context = targetContext
+        val slot = "ci_cookie_roundtrip"
+        val credential = ServerCredentials("", "0", "test-only-cookie-value", "youtube-cookie")
+        val credentials = ServerCredentialStore(context, slot)
+        try {
+            credentials.forget()
+            credentials.save(credential)
+            val restored = ServerCredentialStore(context, slot)
+            check(restored.hasSaved() && restored.read() == credential)
+            restored.forget()
+            check(ServerCredentialStore(context, slot).read() == null)
+        } finally { credentials.forget() }
         val japanese = android.content.res.Configuration(context.resources.configuration).apply { setLocale(java.util.Locale.JAPANESE) }
         val ja = context.createConfigurationContext(japanese)
         check(ja.getString(R.string.sonora_settings_74a88) == "設定")
@@ -138,11 +149,18 @@ class PlaybackSmokeInstrumentation {
                 }
             }
             awaitTag("home-heading")
-            if (InstrumentationRegistry.getArguments().getString("sonoraLayout") == "tablet") awaitTag("wide-sidebar")
+            awaitTag("home-music")
+            val tablet = InstrumentationRegistry.getArguments().getString("sonoraLayout") == "tablet"
+            if (tablet) awaitTag("wide-sidebar")
             android.util.Log.i("SonoraSmoke", "Home ready in ${SystemClock.elapsedRealtime() - startup} ms (CI emulator)")
             capture("home")
             // Use Compose's own semantics tree rather than Android's merged
             // AccessibilityNodeInfo text lookup, which is not a UI test contract.
+            if (!tablet) {
+                compose.onNodeWithTag("open-library").performClick()
+                awaitTag("navigate-songs")
+                capture("library")
+            }
             compose.onNodeWithTag("navigate-songs").performClick()
             awaitTag("songs-search")
             compose.waitUntil(30_000) {

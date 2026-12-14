@@ -39,6 +39,39 @@ import kotlinx.coroutines.withContext
 /** In-memory grants are separate from personal server credentials. */
 internal object ServiceAccounts {
     val sessions = mutableStateMapOf<PublicProvider, ServiceAccount>()
+    val restoring = mutableStateMapOf<PublicProvider, Boolean>()
+    val restoreFailed = mutableStateMapOf<PublicProvider, Boolean>()
+    private val attempted = mutableSetOf<PublicProvider>()
+
+    // Restore only credentials explicitly retained by the account screen.
+    // Never read browser storage or persist short-lived access tokens.
+    suspend fun restore(context: android.content.Context, provider: PublicProvider) {
+        if (provider in sessions || !attempted.add(provider)) return
+        restoring[provider] = true
+        try {
+            val restored = withContext(Dispatchers.IO) {
+                val store = ServerCredentialStore(context, "streaming_" + provider.name.lowercase())
+                val credential = store.read() ?: return@withContext null
+                when {
+                    provider == PublicProvider.YOUTUBE && credential.provider == "youtube-cookie" ->
+                        connectYoutubeCookie(credential.password, credential.username.toUInt())
+                    provider == PublicProvider.SPOTIFY && credential.provider == "spotify-oauth" -> {
+                        val account = restoreServiceAuthorization(provider, credential.server, credential.password)
+                        account.refreshCredential()?.let { store.save(credential.copy(password = it)) }
+                        account
+                    }
+                    else -> null
+                }
+            }
+            if (restored != null && provider !in sessions) sessions[provider] = restored
+            restoreFailed.remove(provider)
+        } catch (e: CancellationException) {
+            attempted.remove(provider)
+            throw e
+        } catch (_: Exception) {
+            restoreFailed[provider] = true
+        } finally { restoring.remove(provider) }
+    }
     class Pending(val authorization: ServiceAuthorization, val clientId: String, val remember: Boolean) {
         // OAuth state is not a credential; compare before handing the callback
         // to the Rust one-time PKCE exchange.
@@ -85,7 +118,7 @@ internal fun ServiceAccountScreen(provider: PublicProvider, activity: Activity, 
     val clientPrefs = context.getSharedPreferences("spotify_remote", 0)
     val store = remember(provider) { ServerCredentialStore(context, "streaming_" + provider.name.lowercase()) }
     var savedAccount by remember(provider) { mutableStateOf(store.hasSaved()) }
-    var rememberAccount by remember(provider) { mutableStateOf(savedAccount) }
+    var rememberAccount by remember(provider) { mutableStateOf(savedAccount || provider == PublicProvider.YOUTUBE) }
     var client by remember { mutableStateOf(clientPrefs.getString("clientId", "").orEmpty()) }
     var cookie by remember { mutableStateOf("") }
     var accountIndex by remember { mutableStateOf("0") }
@@ -150,6 +183,7 @@ internal fun ServiceAccountScreen(provider: PublicProvider, activity: Activity, 
     }
     fun connected(account: ServiceAccount) {
         ServiceAccounts.sessions[provider] = account
+        ServiceAccounts.restoreFailed.remove(provider)
         rows = emptyList(); loaded = false; next = null; parent = null
     }
     suspend fun saveCredential(credentials: ServerCredentials?) {
@@ -200,7 +234,11 @@ internal fun ServiceAccountScreen(provider: PublicProvider, activity: Activity, 
     fun acceptGoogle(result: AuthorizationResult) {
         val access = result.accessToken
         if (access.isNullOrBlank()) { message = "Google did not grant YouTube access."; return }
-        run { connected(withContext(Dispatchers.IO) { connectGoogleAccessToken(access) }) }
+        run {
+            connected(withContext(Dispatchers.IO) { connectGoogleAccessToken(access) })
+            // This is a replacement account, not an implicit return to the old Cookie at next launch.
+            saveCredential(null)
+        }
     }
     val googleLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         busy = false
@@ -260,8 +298,14 @@ internal fun ServiceAccountScreen(provider: PublicProvider, activity: Activity, 
                     Text(if (provider == PublicProvider.YOUTUBE) "YouTube Music" else "Spotify", style = MaterialTheme.typography.titleLarge)
                     TextButton(enabled = !busy, onClick = ::closeAccount) { Text("Done") }
                 }
-                if (session == null) {
+                if (ServiceAccounts.restoring[provider] == true) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text(stringResource(R.string.workspace_restoring_account))
+                } else if (session == null) {
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (ServiceAccounts.restoreFailed[provider] == true) {
+                        Text(stringResource(R.string.workspace_restore_failed), color = MaterialTheme.colorScheme.error)
+                    }
                     if (savedAccount) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(enabled = !busy, onClick = ::reconnect) { Text("Reconnect saved account") }
@@ -343,7 +387,13 @@ internal fun ServiceAccountScreen(provider: PublicProvider, activity: Activity, 
                         FilterChip(selected = kind == AccountBrowse.PLAYLISTS && loaded, enabled = !busy,
                             onClick = { browse(AccountBrowse.PLAYLISTS) }, label = { Text("Playlists") })
                         TextButton(enabled = !busy, onClick = {
-                            ServiceAccounts.sessions.remove(provider); rows = emptyList(); loaded = false; next = null; parent = null
+                            run {
+                                withContext(Dispatchers.IO) { store.forget() }
+                                savedAccount = false
+                                ServiceAccounts.sessions.remove(provider)
+                                ServiceAccounts.restoreFailed.remove(provider)
+                                rows = emptyList(); loaded = false; next = null; parent = null
+                            }
                         }) { Text("Disconnect") }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

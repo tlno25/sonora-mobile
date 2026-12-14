@@ -18,6 +18,11 @@ final class SpotifyRemoteModel: NSObject, ObservableObject, SPTAppRemoteDelegate
 
     func authorize(clientID: String, link: ServiceLink, pauseNative: () -> Void) {
         guard !busy, link.provider == .spotify else { return }
+        if connected, let player = remote?.playerAPI {
+            pauseNative()
+            player.play("spotify:\(link.kind):\(link.id)", callback: callback)
+            return
+        }
         guard clientID.range(of: "^[a-fA-F0-9]{32}$", options: .regularExpression) != nil else {
             message = "Enter your registered Spotify Client ID."
             return
@@ -143,6 +148,11 @@ final class SpotifyRemoteModel: NSObject, ObservableObject, SPTAppRemoteDelegate
         }
     }
 
+    func pause() { remote?.playerAPI?.pause(callback) }
+    func seek(_ position: Int) {
+        guard state?.playbackRestrictions.canSeek == true else { return }
+        remote?.playerAPI?.seek(toPosition: position, callback: callback)
+    }
     func toggle() {
         guard let state, let player = remote?.playerAPI else { return }
         if state.isPaused { player.resume(callback) } else { player.pause(callback) }
@@ -221,6 +231,92 @@ struct SpotifyRemoteControls: View {
                 if remote.busy { Button("Cancel") { remote.disconnect() } }
             }
             if let message = remote.message { Text(message).foregroundStyle(.secondary).font(.caption) }
+        }
+    }
+}
+
+
+/// A persistent transport surface; the official Spotify app still owns audio.
+struct SpotifyWorkspacePlayer: View {
+    let link: ServiceLink
+    @ObservedObject var remote: SpotifyRemoteModel
+    let expanded: Bool
+    let onExpand: () -> Void
+    let onRetry: () -> Void
+    let onDismiss: () -> Void
+    @State private var position: Double = 0
+    @State private var seeking = false
+    private let tick = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
+
+    private var title: String { remote.state?.track.name ?? link.title }
+    private var artist: String { remote.state?.track.artist.name ?? link.subtitle }
+    private var duration: Double { Double(remote.state?.track.duration ?? 0) }
+    private var coverMatches: Bool {
+        guard let state = remote.state else { return true }
+        return state.track.uri == "spotify:\(link.kind):\(link.id)"
+    }
+    private func artwork(_ size: CGFloat) -> some View {
+        Group {
+            if coverMatches { StreamingCover(link: link, size: size) }
+            else { CoverArtwork(image: nil).frame(width: size, height: size) }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if expanded {
+                artwork(200)
+                Text(title).font(.title2.bold()).lineLimit(2)
+                Text(artist).foregroundStyle(.secondary)
+                Text("Spotify").font(.caption).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 6) {
+                if !expanded {
+                    Button(action: onExpand) {
+                        HStack(spacing: 8) {
+                            artwork(44)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                Text([artist, "Spotify"].filter { !$0.isEmpty }.joined(separator: " · "))
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }.buttonStyle(.plain).accessibilityLabel("Open now playing")
+                }
+                if let state = remote.state, remote.connected {
+                    Button { remote.previous() } label: { SonoraIcon(name: "skip-back") }
+                        .disabled(!state.playbackRestrictions.canSkipPrevious).accessibilityLabel("Previous")
+                    Button { remote.toggle() } label: {
+                        SonoraIcon(name: state.isPaused ? "play-filled" : "pause-filled", size: 26)
+                    }.accessibilityLabel(state.isPaused ? "Play" : "Pause")
+                    Button { remote.next() } label: { SonoraIcon(name: "skip-forward") }
+                        .disabled(!state.playbackRestrictions.canSkipNext).accessibilityLabel("Next")
+                } else if remote.busy {
+                    ProgressView()
+                } else {
+                    Button("Play", action: onRetry)
+                }
+                Button(action: onDismiss) { Image(systemName: "xmark") }.accessibilityLabel("Close")
+            }.buttonStyle(.plain)
+            if duration > 0 {
+                Slider(value: $position, in: 0...max(duration, 1), onEditingChanged: { editing in
+                    seeking = editing
+                    if !editing { remote.seek(Int(position)) }
+                }).disabled(remote.state?.playbackRestrictions.canSeek != true)
+                    .accessibilityLabel("Playback position")
+            }
+            if let message = remote.message { Text(message).font(.caption).foregroundStyle(.secondary) }
+        }
+        .padding(10)
+        .sonoraGlass(radius: 24)
+        .onReceive(tick) { _ in
+            guard !seeking, let state = remote.state else { return }
+            if state.isPaused { position = min(duration, Double(state.playbackPosition)) }
+            else { position = min(duration, max(Double(state.playbackPosition), position + 250)) }
+        }
+        .onReceive(remote.$state) { state in
+            if !seeking { position = Double(state?.playbackPosition ?? 0) }
         }
     }
 }

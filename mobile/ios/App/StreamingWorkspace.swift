@@ -33,7 +33,7 @@ private enum StreamingArtworkCache {
     }
 }
 
-private struct StreamingCover: View {
+struct StreamingCover: View {
     let link: ServiceLink
     let size: CGFloat
     @State private var image: UIImage?

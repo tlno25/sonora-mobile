@@ -166,4 +166,7 @@
     <string name="workspace_all">All sources</string>
     <string name="workspace_local">Local</string>
     <string name="workspace_open_library">Open music library</string>
+    <string name="workspace_quick_picks">Quick picks</string>
+    <string name="workspace_restoring_account">Restoring saved account…</string>
+    <string name="workspace_restore_failed">Saved account could not reconnect. Try again or sign in.</string>
 </resources>

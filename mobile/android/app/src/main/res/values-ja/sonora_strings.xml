@@ -166,4 +166,7 @@
     <string name="workspace_all">すべてのソース</string>
     <string name="workspace_local">ローカル</string>
     <string name="workspace_open_library">音楽ライブラリを開く</string>
+    <string name="workspace_quick_picks">クイックピック</string>
+    <string name="workspace_restoring_account">保存したアカウントを復元中…</string>
+    <string name="workspace_restore_failed">保存したアカウントに再接続できませんでした。もう一度お試しください。</string>
 </resources>

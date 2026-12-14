@@ -26,7 +26,7 @@ private val coverDispatcher = Dispatchers.IO.limitedParallelism(4)
 internal fun providerName(provider: PublicProvider) = if (provider == PublicProvider.YOUTUBE) "YouTube Music" else "Spotify"
 
 @Composable
-private fun StreamCover(link: ServiceLink, size: Int) {
+internal fun StreamCover(link: ServiceLink, size: Int) {
     val address = link.artworkUrl
     val image by produceState<Bitmap?>(null, address) {
         value = null
